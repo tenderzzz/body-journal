@@ -15,8 +15,13 @@ import type { HealthRecord, Analysis, Food, SetEntry } from '../shared/types';
 import type { PersonalLibrary } from '../shared/personal-library';
 import type { MobileModels } from './models';
 import { stamp, type Row, type PhoneJournalModel } from './journal';
-import dataset from '../../data/foods.json';
-const catalog = new FoodCatalog(dataset.foods as Food[]);
+let catalogPromise: Promise<FoodCatalog> | undefined;
+function loadCatalog(): Promise<FoodCatalog> {
+  catalogPromise ??= import('../../data/foods.json').then(
+    (m) => new FoodCatalog((m.default?.foods ?? (m as unknown as { foods: Food[] }).foods) as Food[]),
+  );
+  return catalogPromise;
+}
 export function healthRecord(r: PhoneRecord): HealthRecord {
   const detail = r.detail;
   const steps =
@@ -61,19 +66,33 @@ export function healthRecord(r: PhoneRecord): HealthRecord {
     source: 'iPhone',
   };
 }
-function context(records: HealthRecord[], lib: PersonalLibrary | null, zone: string) {
+function context(catalog: FoodCatalog, records: HealthRecord[], lib: PersonalLibrary | null, zone: string) {
   const memoriesAt = (date: Date) => {
     const versions =
       lib?.revisions
         .filter((r) => r.entity === 'memory')
         .map((r) => r.doc as import('../shared/types').Memory) ?? [];
-    const found = new Map<string, import('../shared/types').Memory>();
-    for (const m of [...versions, ...(lib?.memories ?? [])]) {
-      if (Date.parse(m.versionStartsAt ?? m.startsAt) > +date) continue;
-      const prev = found.get(m.id);
-      if (!prev || (m.revision ?? 1) >= (prev.revision ?? 1)) found.set(m.id, m);
-    }
-    return [...found.values()];
+    return (lib?.memories ?? []).flatMap((current) => {
+      if (current.stale) return [];
+      const currentStart = Math.max(
+        Date.parse(current.startsAt),
+        Date.parse(current.versionStartsAt ?? current.startsAt),
+      );
+      if (
+        currentStart <= +date &&
+        (current.active || !current.updatedAt || Date.parse(current.updatedAt) <= +date)
+      ) {
+        return [current];
+      }
+      const previous = versions
+        .filter(
+          (m) =>
+            m.id === current.id &&
+            Math.max(Date.parse(m.startsAt), Date.parse(m.versionStartsAt ?? m.startsAt)) <= +date,
+        )
+        .sort((a, b) => (b.revision ?? 1) - (a.revision ?? 1))[0];
+      return previous ? [previous] : [];
+    });
   };
   return {
     catalog,
@@ -112,13 +131,17 @@ export class PhoneAnalysis {
     const r = row.record,
       source = healthRecord(r);
     if (r.deleted || !['meal', 'training'].includes(r.kind)) throw Error('请选择一条有效餐食或训练记录。');
-    const library = await this.phone.library(),
-      records = (await this.phone.rows()).map((x) => healthRecord(x.record));
+    const [catalog, library, rawRows] = await Promise.all([
+      loadCatalog(),
+      this.phone.library(),
+      this.phone.rows(),
+    ]);
+    const records = rawRows.map((x) => healthRecord(x.record));
     const indices = [...new Set(photos)];
     if (indices.some((i) => !Number.isInteger(i) || !r.photos[i]))
       throw Error('所选照片已变化，请重新选择。');
     const input = { ...source, attachments: indices.map((i) => source.attachments[i]) };
-    const data = context([input, ...records.filter((other) => other.id !== r.id)], library, r.timezone);
+    const data = context(catalog, [input, ...records.filter((other) => other.id !== r.id)], library, r.timezone);
     const { prompt } = recordPrompt(data, r.id);
     const images = [];
     for (const index of indices) {
@@ -195,8 +218,8 @@ export class PhoneAnalysis {
         ),
       };
     } else changes = { sets: update.sets };
-    const lib = await this.phone.library(),
-      data = context([source], lib, source.timezone);
+    const [catalog, lib] = await Promise.all([loadCatalog(), this.phone.library()]),
+      data = context(catalog, [source], lib, source.timezone);
     const { a } = parseAnalysisOutput(source, { ...prior, ...changes }, 'local');
     const { analysis, status } = finishRecordAnalysis(data, source, a, 'local', 'food' in update);
     const portions =
@@ -219,12 +242,14 @@ export class PhoneAnalysis {
   }
   async followup(row: Row, answer: string) {
     const r = healthRecord(row.record);
-    if (!answer.trim() || answer.length > 10000) throw Error('请填写 1 至 10000 字补充。');
+    const trimmed = answer.trim();
+    if (!trimmed || answer.length > 10000) throw Error('请填写 1 至 10000 字补充。');
+    const nextText = r.text + '\n\n补充：' + trimmed;
     const at = new Date().toISOString(),
       followups = [
         ...(r.followups ?? []),
         {
-          answer: answer.trim(),
+          answer: trimmed,
           questions: r.analysis?.questions ?? [],
           at,
           previousAnalysis: r.analysis ?? undefined,
@@ -233,8 +258,10 @@ export class PhoneAnalysis {
     return this.phone.save(
       {
         ...row.record,
+        text: nextText,
         detail: detailOf({
           ...r,
+          text: nextText,
           revision: r.revision + 1,
           updatedAt: at,
           followups,

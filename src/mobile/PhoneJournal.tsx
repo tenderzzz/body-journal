@@ -1,4 +1,4 @@
-import { useMemo, useEffect, useState, useSyncExternalStore } from 'react';
+import { useMemo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
   ChevronLeft,
@@ -633,17 +633,20 @@ export function PhoneJournal() {
   const date = timelineDay?.date ?? journalDay(new Date().toISOString(), zone());
   const setDate = (day: string) => setTimelineDay({ date: day, chosen: true });
   const [library, setLibrary] = useState<PersonalLibrary | null>(null);
+  const reloadSeq = useRef(0);
   const computed = useMemo(
     () => (identity ? localInsights(rows, library, view, identity) : view),
     [rows, library, view, identity],
   );
   const reload = async () => {
+    const seq = ++reloadSeq.current;
     const [id, list, insights, history] = await Promise.all([
       model.identity(),
       model.rows(),
       model.insights(),
       model.library(),
     ]);
+    if (seq !== reloadSeq.current) return;
     setLibrary(history);
     setView(insights?.manifest.archive === id.archive ? insights : null);
     setId(id);

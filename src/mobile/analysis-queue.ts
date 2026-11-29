@@ -34,6 +34,7 @@ export class PhoneAnalysisQueue {
   private writing: Promise<void> = Promise.resolve();
   private worker?: Promise<void>;
   private active = false;
+  private halted = false;
 
   constructor(private phone: PhoneJournalModel, private service: Pick<PhoneAnalysis, 'analyze'>) {}
   snapshot = () => this.view;
@@ -66,6 +67,7 @@ export class PhoneAnalysisQueue {
     this.publish(jobs);
   }
   setActive(active: boolean) {
+    if (active && !this.active) this.halted = false;
     this.active = active;
     this.kick();
   }
@@ -105,6 +107,7 @@ export class PhoneAnalysisQueue {
       }
       return jobs;
     });
+    this.halted = false;
     this.kick();
   }
   async remove(job: AnalysisJob) {
@@ -114,7 +117,7 @@ export class PhoneAnalysisQueue {
     await this.update((jobs) => jobs.filter((j) => j.state !== 'done'));
   }
   private kick() {
-    if (!this.active || this.worker || this.view.issue || !this.view.jobs.some((j) => j.state === 'waiting')) return;
+    if (!this.active || this.halted || this.worker || this.view.issue || !this.view.jobs.some((j) => j.state === 'waiting')) return;
     this.worker = this.drain().catch((error) => {
       this.publish(this.view.jobs, '队列保存失败，请重新打开 App 核对进度。' + (error as Error).message);
     }).finally(() => { this.worker = undefined; this.kick(); });
@@ -132,7 +135,7 @@ export class PhoneAnalysisQueue {
         return jobs.map((j) => j === next ? job! : j);
       });
       if (!job) return;
-      let outcome: AnalysisJob, saved: Row | undefined;
+      let outcome: AnalysisJob, saved: Row | undefined, serviceHalt = false;
       try {
         const row = await this.phone.row(job.id);
         if (!row || !canQueue(row)) throw Error('记录已删除或存在冲突，请先查看记录。');
@@ -140,10 +143,16 @@ export class PhoneAnalysisQueue {
         saved = await this.service.analyze(row, selectedPhotoIndices(job, row));
         outcome = {...job, state:'done'};
       } catch (error) {
-        outcome = {...job, state:'failed', message:(error as Error).message};
+        const message = (error as Error).message;
+        outcome = {...job, state:'failed', message};
+        serviceHalt = /模型连接已失效|额度不足|余额不足|暂时受限|无法使用共享订阅额度|请先在.*配置|网络连接|offline/i.test(message);
       }
       await this.update((jobs) => jobs.map((j) => j === job ? outcome : j));
       if (saved) for (const listener of this.saved) listener(saved);
+      if (serviceHalt) {
+        this.halted = true;
+        return;
+      }
     }
   }
 }

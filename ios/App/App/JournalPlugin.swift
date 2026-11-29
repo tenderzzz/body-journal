@@ -25,6 +25,7 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
   private let models = MobileModel()
   private var database: PhoneDatabase?
   private var pending: CAPPluginCall?
+  private var cachedKey: (archive: String, code: String)?
   private func db() throws -> PhoneDatabase {
     if let existing = database { return existing }
     let support = try FileManager.default.url(
@@ -52,12 +53,14 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
     ]
   }
   private func readCode(_ archive: String) throws -> String {
+    if let cached = cachedKey, cached.archive == archive { return cached.code }
     var query = keyQuery(archive)
     query[kSecReturnData as String] = true
     var result: CFTypeRef?
     guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
       let bytes = result as? Data, let code = String(data: bytes, encoding: .utf8)
     else { throw JournalFailure("请解锁 iPhone，或用原恢复码重新配对。") }
+    cachedKey = (archive, code)
     return code
   }
   private func saveCode(_ code: String, archive: String) throws {
@@ -71,6 +74,7 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
       status = SecItemAdd(query as CFDictionary, nil)
     }
     guard status == errSecSuccess else { throw JournalFailure("钥匙串暂时不可用，请解锁后再试。") }
+    cachedKey = (archive, code)
   }
   private func scoped<T>(_ url: URL, _ action: () throws -> T) throws -> T {
     guard url.startAccessingSecurityScopedResource() else {
@@ -267,23 +271,46 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
     }
   }
   private static func jpeg(_ file: URL, maxSize: Int) throws -> Data {
-    guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-      let image = CGImageSourceCreateThumbnailAtIndex(
-        source, 0,
-        [
-          kCGImageSourceCreateThumbnailFromImageAlways: true,
-          kCGImageSourceCreateThumbnailWithTransform: true,
-          kCGImageSourceThumbnailMaxPixelSize: maxSize,
-        ] as CFDictionary)
-    else { throw JournalFailure("照片暂时无法读取，请先在相册中下载后重试。") }
-    let data = NSMutableData()
-    guard
-      let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
-    else { throw JournalFailure("无法转换照片") }
-    CGImageDestinationAddImage(
-      dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-    guard CGImageDestinationFinalize(dest) else { throw JournalFailure("照片转换未完成") }
-    return data as Data
+    try autoreleasepool {
+      guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+        let image = CGImageSourceCreateThumbnailAtIndex(
+          source, 0,
+          [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSize,
+          ] as CFDictionary)
+      else { throw JournalFailure("照片暂时无法读取，请先在相册中下载后重试。") }
+      let data = NSMutableData()
+      guard
+        let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
+      else { throw JournalFailure("无法转换照片") }
+      CGImageDestinationAddImage(
+        dest, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+      guard CGImageDestinationFinalize(dest) else { throw JournalFailure("照片转换未完成") }
+      return data as Data
+    }
+  }
+  private static func scaledCameraJPEG(_ image: UIImage, maxSize: CGFloat = 2400) throws -> Data {
+    try autoreleasepool {
+      let pixelWidth = image.size.width * image.scale
+      let pixelHeight = image.size.height * image.scale
+      let longest = max(pixelWidth, pixelHeight)
+      let ratio = longest > maxSize ? maxSize / longest : 1.0
+      let targetSize = CGSize(
+        width: max(1, round(pixelWidth * ratio)),
+        height: max(1, round(pixelHeight * ratio)))
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1.0
+      format.opaque = true
+      let rendered = UIGraphicsImageRenderer(size: targetSize, format: format).image { _ in
+        image.draw(in: CGRect(origin: .zero, size: targetSize))
+      }
+      guard let data = rendered.jpegData(compressionQuality: 0.85) else {
+        throw JournalFailure("照片保存失败。")
+      }
+      return data
+    }
   }
   func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { picker.dismiss(animated: true); cancelled() }
   func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
@@ -291,7 +318,7 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
     guard let call = pending, let image = info[.originalImage] as? UIImage else { cancelled(); return }
     pending = nil
     perform(call) { [self] in
-      guard let data = image.jpegData(compressionQuality: 0.88) else { throw JournalFailure("照片保存失败。") }
+      let data = try Self.scaledCameraJPEG(image, maxSize: 2400)
       let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
       let photo = JournalPhoto(hash: hash, bytes: data.count, mime: "image/jpeg")
       try photo.verify(data)

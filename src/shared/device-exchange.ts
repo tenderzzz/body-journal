@@ -19,6 +19,7 @@ export interface ExchangeFolder {
   read(name: string): Promise<string>;
   write(name: string, text: string): Promise<void>;
   photo(record: string, ref: PhotoRef, upload: boolean): Promise<void>;
+  remove?(name: string): Promise<void>;
 }
 const guid = '[a-f0-9-]{36}';
 const operationFile = new RegExp('^op-(' + guid + ')$');
@@ -112,12 +113,16 @@ export async function exchange(
     if (!match || match[2] === id.device) continue;
     const op = known.get(match[1]);
     if (!op || op.device !== id.device) continue;
-    if (replicas.find((r) => r.ops.some((v) => v.id === op.id))?.acknowledged.includes(op.id)) continue;
+    if (replicas.find((r) => r.ops.some((v) => v.id === op.id))?.acknowledged.includes(op.id)) {
+      await folder.remove?.(file).catch(() => {});
+      continue;
+    }
     try {
       const ack = JSON.parse(await folder.read(file));
       if (ack.version !== 1 || ack.archive !== id.archive || ack.op !== op.id || ack.device !== match[2])
         throw Error('回执编号不一致，请重新同步。');
       await store.mark(op.record.id, op.id, 'acknowledged');
+      await folder.remove?.(file).catch(() => {});
     } catch (e) {
       issue(e);
     }

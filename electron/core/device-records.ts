@@ -186,7 +186,26 @@ export class MacReplicas implements ReplicaStore {
       const prior = this.get(id);
       const chosen = prior && heads(prior).find((op) => op.id === choice);
       if (!chosen || !prior || !this.archive) throw Error('请重新打开冲突详情。');
-      const record = { ...chosen.record, text: text ?? chosen.record.text };
+      const nextText = text ?? chosen.record.text;
+      const textChanged = nextText !== chosen.record.text;
+      const record = {
+        ...chosen.record,
+        text: nextText,
+        ...(textChanged && chosen.record.detail
+          ? {
+              detail: {
+                ...chosen.record.detail,
+                revision: chosen.record.detail.revision + 1,
+                updatedAt: new Date().toISOString(),
+                pending: true,
+                status: 'pending' as const,
+                analysis: chosen.record.detail.analysis
+                  ? { ...chosen.record.detail.analysis, macros: null }
+                  : null,
+              },
+            }
+          : {}),
+      };
       const next = appendLocal(prior, record, { archive: this.archive, device: this.device }, parents);
       this.put(id, next);
       this.materialize(prior, next);

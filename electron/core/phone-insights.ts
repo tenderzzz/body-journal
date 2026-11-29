@@ -26,9 +26,11 @@ export async function publishInsights(
     hashes[month] = hash;
   }
   const file = 'overview-' + id.device;
+  let old: InsightManifest | undefined;
   if (known.has(file)) {
-    const old: InsightManifest = JSON.parse(await folder.read(file));
+    old = JSON.parse(await folder.read(file));
     if (
+      old &&
       old.version === 1 &&
       old.archive === id.archive &&
       old.device === id.device &&
@@ -47,4 +49,23 @@ export async function publishInsights(
     months: hashes,
   };
   await folder.write(file, JSON.stringify(manifest));
+  if (folder.remove) {
+    const keep = new Set<string>([...Object.values(hashes), ...Object.values(old?.months ?? {})]);
+    let peerReadable = true;
+    for (const peerFile of files.filter((f) => /^overview-[a-f0-9-]{36}$/.test(f) && f !== file)) {
+      try {
+        const peer: InsightManifest = JSON.parse(await folder.read(peerFile));
+        for (const h of Object.values(peer.months ?? {})) keep.add(h);
+      } catch {
+        peerReadable = false;
+      }
+    }
+    if (peerReadable) {
+      for (const f of files) {
+        if (/^view-[a-f0-9]{64}$/.test(f) && !keep.has(f.slice(5))) {
+          await folder.remove(f).catch(() => {});
+        }
+      }
+    }
+  }
 }

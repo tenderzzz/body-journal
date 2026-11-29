@@ -9,7 +9,7 @@ import {calendarDay,nextDayBoundary} from '../src/shared/dates';
 import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu, nativeImage, net, powerMonitor } from 'electron';
 import path from 'node:path';
 import { homedir } from 'node:os';
-import { existsSync, mkdirSync, readFileSync, statSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, renameSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HealthStore, atomicWrite, sniffImage } from './core/store';
@@ -36,14 +36,14 @@ let refreshDay=()=>{};
 let deviceSync:MacDeviceSync;
 let devicePoll:ReturnType<typeof setInterval>;
 let queries:JournalQueries;let inboxSync:InboxSync;
-const attachments=new Map<string,{name:string;mime:string;base64:string}>();
+const attachments=new Map<string,{name:string;mime:string;base64:string;at:number}>();
 function emit(event:Record<string,unknown>,fromSync=false){
   if(!fromSync&&event.type==='changed'&&(!Array.isArray(event.scopes)||event.scopes.some(s=>['energy','records','trends'].includes(s))))deviceSync?.request();
   if(win&&!win.isDestroyed())win.webContents.send('health:event',event);}
 async function snapshot():Promise<Snapshot&{demo:boolean}> {const secretState=await secrets.read().catch(()=>({} as Record<string,unknown>));return {records:store.recordsWithDishes(true),commonDishes:store.commonDishes(),memories:store.memories(),messages:store.messages(),settings:store.getSettings(),connection:{...auth.status(),hasDeepSeek:!!secretState.deepseekKey,error:securityError||auth.status().error},sync:store.syncState,usage:store.usage(),vault:root,version:app.getVersion(),demo,coachProfile:store.coachProfile(),exerciseAliases:store.exerciseAliases(),exerciseRules:store.exerciseRules(),foodCandidates:store.foodCandidates(false),conversationStart:store.getConfig<string>('conversationStart')};}
 async function overview():Promise<Snapshot&{demo:boolean}> {const secretState=await secrets.read().catch(()=>({} as Record<string,unknown>));return {records:queries.records({limit:12}).items,memories:[],messages:[],summary:queries.summary(),migration:(()=>{const r=store.getConfig<import('../src/shared/types').DayMigrationReport>('dayMigrationReport');return r?{...r,movedTotal:r.moved.length,moved:r.moved.slice(0,20),reviewDays:r.reviewDays.slice(0,20)}:undefined;})(),settings:store.getSettings(),connection:{...auth.status(),hasDeepSeek:!!secretState.deepseekKey,error:securityError||auth.status().error},sync:store.syncState,usage:store.usage(),vault:root,version:app.getVersion(),demo,coachProfile:store.coachProfile(),exerciseAliases:store.exerciseAliases(),exerciseRules:store.exerciseRules(),conversationStart:store.getConfig<string>('conversationStart')};}
 function assertAvailable(){if(assistant.isBusy())throw new Error('分析进行中，请完成或取消后再进行此操作。');}
-async function chooseImages(){const picked=await dialog.showOpenDialog(win,{title:'选择餐食照片或训练截图',properties:['openFile','multiSelections'],filters:[{name:'图片',extensions:['jpg','jpeg','png','webp','gif']}]});if(picked.canceled)return [];const result=[];for(const file of picked.filePaths.slice(0,8)){if(statSync(file).size>20*1024*1024)throw new Error('单张图片不能超过 20 MB');const data=readFileSync(file);const mime=sniffImage(data);const token=randomUUID();attachments.set(token,{name:path.basename(file),mime,base64:data.toString('base64')});result.push({token,name:path.basename(file),preview:`data:${mime};base64,${data.toString('base64')}`});}return result;}
+async function chooseImages(){for(const [k,v] of attachments)if(Date.now()-v.at>7200000)attachments.delete(k);const picked=await dialog.showOpenDialog(win,{title:'选择餐食照片或训练截图',properties:['openFile','multiSelections'],filters:[{name:'图片',extensions:['jpg','jpeg','png','webp','gif']}]});if(picked.canceled)return [];const result=[];for(const file of picked.filePaths.slice(0,8)){if(statSync(file).size>20*1024*1024)throw new Error('单张图片不能超过 20 MB');const data=readFileSync(file);const mime=sniffImage(data);const base64=data.toString('base64');const token=randomUUID();attachments.set(token,{name:path.basename(file),mime,base64,at:Date.now()});result.push({token,name:path.basename(file),preview:`data:${mime};base64,${base64}`});}return result;}
 async function invoke(action:string,payload:any) {
   payload=validateMutation(action,payload);
   switch(action){
@@ -93,6 +93,7 @@ async function invoke(action:string,payload:any) {
     case 'energy:goalApply':{const result=store.energy.applyProposal(idSchema.parse(payload.id));emit({type:'changed',scopes:['energy','overview','messages']});return result;}
     case 'energy:goalUndo':{store.energy.undoTarget(idSchema.parse(payload.id));emit({type:'changed',scopes:['energy','overview','messages']});return;}
     case 'attachment:choose':return chooseImages();
+    case 'attachment:discard':{const tokens=z.array(z.string()).max(32).parse(payload?.tokens??[]);for(const t of tokens)attachments.delete(t);return;}
     case 'attachment:get':return store.attachmentData(idSchema.parse(payload.id),z.number().int().min(0).max(7).parse(payload.index));
     case 'record:create':{const input=z.object({kind:z.enum(['meal','training','body','note']),text:z.string().max(100000),occurredAt:timeSchema,dateLocked:z.boolean().optional(),body:bodySchema.optional(),attachmentTokens:z.array(z.string()).max(8).default([])}).parse(payload);const images=input.attachmentTokens.map(t=>{const a=attachments.get(t);if(!a)throw new Error('图片选择已过期，请重新选择');return a;});const e={version:1,id:randomUUID(),kind:input.kind,text:input.text,occurredAt:input.occurredAt,dateLocked:input.dateLocked,timezone:store.getSettings().timezone,body:input.body,attachments:images};const r=store.importEnvelope(e).record;for(const t of input.attachmentTokens)attachments.delete(t);emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
     case 'record:update':{const id=idSchema.parse(payload.id);const r=store.revise(id,{text:payload.text,occurredAt:payload.occurredAt,body:payload.body,deleted:payload.deleted,followup:payload.followup},z.number().int().parse(payload.revision));emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
@@ -125,7 +126,7 @@ async function invoke(action:string,payload:any) {
     case 'steps:shortcutInstall':{const error=await shell.openPath(resource('shortcuts/安装记步数.command'));if(error)throw new Error(error);return;}
     case 'docs:open':return shell.openPath(resource('docs/使用说明.html'));
     case 'backup:save':{assertAvailable();const r=await dialog.showSaveDialog(win,{title:'保存完整备份',defaultPath:`身体手记-${new Date().toISOString().slice(0,10)}.bodyjournal`,filters:[{name:'身体手记备份',extensions:['bodyjournal']}]});if(r.canceled||!r.filePath)return;store.backup(r.filePath);return r.filePath;}
-    case 'backup:restore':{assertAvailable();const r=await dialog.showOpenDialog(win,{properties:['openFile'],filters:[{name:'身体手记备份',extensions:['bodyjournal']}]});if(r.canceled)return;const confirm=await dialog.showMessageBox(win,{type:'question',buttons:['取消','恢复备份'],defaultId:0,cancelId:0,message:'用所选备份恢复档案？',detail:'当前档案会先自动备份。账号密钥不会被导入或覆盖。'});if(confirm.response!==1)return;await deviceSync.pause();await inboxSync.stop();let backup;try{backup=store.restoreFile(r.filePaths[0]);}finally{await restartInbox();}emit({type:'changed'});return backup;}
+    case 'backup:restore':{assertAvailable();const r=await dialog.showOpenDialog(win,{properties:['openFile'],filters:[{name:'身体手记备份',extensions:['bodyjournal']}]});if(r.canceled)return;const confirm=await dialog.showMessageBox(win,{type:'question',buttons:['取消','恢复备份'],defaultId:0,cancelId:0,message:'用所选备份恢复档案？',detail:'当前档案会先自动备份。账号密钥不会被导入或覆盖。'});if(confirm.response!==1)return;await deviceSync.pause();await inboxSync.stop();let backup;try{backup=store.restoreFile(r.filePaths[0]);runStoreMigrations();rmSync(path.join(app.getPath('userData'),'inbox-state.json'),{force:true});}finally{await restartInbox();}emit({type:'changed'});return backup;}
     case 'export':{const r=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],title:'选择导出位置'});if(r.canceled)return;const dir=path.join(r.filePaths[0],`身体手记导出-${Date.now()}`);store.exportReadable(dir);await shell.openPath(dir);return dir;}
     case 'chat:send':return assistant.chat(z.string().max(10000).parse(payload.text));
     case 'chat:cancel':assistant.cancel(z.object({taskId:idSchema.optional()}).strict().parse(payload??{}).taskId);return;
@@ -155,6 +156,11 @@ async function invoke(action:string,payload:any) {
     default:throw new Error('不支持的操作');
   }
 }
+function runStoreMigrations(){
+  store.migrate016();store.repairExerciseAliases();store.migrateExerciseRules();store.migrateSeatedPress();store.migrateMemoryTopics();store.migrateTrainingNotationParsing();store.migrateMealFollowupContext();store.migrateMealFormattingEdits();store.migrateEnergyParsing();store.migrateCardio();
+  store.recoverSwimmingAnalyses();
+  store.refreshPersonalization();
+}
 async function restartInbox(){
   await inboxSync?.stop();
   inboxSync=new InboxSync(store,path.join(app.getPath('userData'),'inbox-state.json'),imported=>emit({type:'changed',scopes:imported?['overview','records','energy','profile','trends','messages']:['sync']}));
@@ -183,9 +189,7 @@ async function start(){
     }catch(e){console.error(JSON.stringify({connectionCheck:'failed',error:readableError(e)}));app.exit(1);return;}
   }
   if(demo&&store.records().length===0){const {seedDemo}=await import('./demo');seedDemo(store);}
-  store.migrate016();store.repairExerciseAliases();store.migrateExerciseRules();store.migrateSeatedPress();store.migrateMemoryTopics();store.migrateTrainingNotationParsing();store.migrateMealFollowupContext();store.migrateMealFormattingEdits();store.migrateEnergyParsing();store.migrateCardio();
-  store.recoverSwimmingAnalyses();
-  store.refreshPersonalization();queries=new JournalQueries(store);
+  runStoreMigrations();queries=new JournalQueries(store);
   if(process.argv.includes('--import-dishes')){
     try{
       const file=process.argv[process.argv.indexOf('--import-dishes')+1];if(!file||statSync(file).size>1024*1024)throw new Error('请选择不超过1 MB的餐食分组文件');
@@ -217,10 +221,9 @@ async function start(){
     clearTimeout(timer);timer=setTimeout(refreshDay,Math.min(2147483647,Math.max(100,nextDayBoundary(new Date(),zone)-Date.now()+50)));
   };
   refreshDay();
-  powerMonitor.on('resume',()=>{refreshDay();inboxSync.request(0);});
+  powerMonitor.on('resume',()=>{refreshDay();inboxSync.request(0);deviceSync.request();});
   deviceSync.request();devicePoll=setInterval(()=>deviceSync.request(),60000);
   win.on('focus',()=>{refreshDay();deviceSync.request();});
-  powerMonitor.on('resume',()=>deviceSync.request());
   app.on('activate',()=>{if(!win.isDestroyed())win.show();refreshDay();inboxSync.request(0);});
 }
 if(!app.requestSingleInstanceLock()&&!process.env.HEALTH_TEST_VAULT){app.quit();}else{

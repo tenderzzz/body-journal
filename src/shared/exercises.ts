@@ -31,10 +31,12 @@ const EXERCISE_PART_TABLE:Record<string,ExercisePart>={
 export function exercisePart(name:string):ExercisePart{
  const known=EXERCISE_PART_TABLE[name];if(known)return known;
  if(/卷腹|举腿|平板支撑|核心|腹肌/.test(name))return 'core';
- if(/反向飞鸟|飞鸟|平举|面拉|肩推|推肩|侧平举/.test(name))return 'shoulders';
- if(/卧推|推胸|夹胸|臂屈伸|碎颅|三头|下压/.test(name))return 'chest';
- if(/划船|下拉|引体|弯举|直臂/.test(name))return 'back';
- if(/深蹲|分腿蹲|腿弯举|腿屈伸|内收|外展|硬拉|提踵/.test(name))return 'legs';
+ if(/深蹲|分腿蹲|腿弯举|屈腿|腿屈伸|内收|外展|硬拉|提踵|倒蹬|哈克蹲/.test(name))return 'legs';
+ if(/反向飞鸟|后束飞鸟/.test(name))return 'shoulders';
+ if(/(?:平板|上斜|下斜|蝴蝶机|龙门架?|绳索|器械|胸).*飞鸟|卧推|推胸|夹胸|臂屈伸|碎颅|三头/.test(name))return 'chest';
+ if(/划船|下拉|引体|直臂|弯举/.test(name))return 'back';
+ if(/下压/.test(name))return 'chest';
+ if(/飞鸟|平举|面拉|肩推|推肩|侧平举|耸肩/.test(name))return 'shoulders';
  return 'other';
 }
 

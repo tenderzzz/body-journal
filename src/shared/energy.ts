@@ -227,7 +227,7 @@ export function indexEnergyRecords(records:HealthRecord[], timezone:string) {
     appendRecord(civil,stepDay(r,timezone),r);
     if(r.kind==='body'&&r.body?.weightKg&&!r.timeSource)weights.push(r);
     const run=r.analysis?.run;
-    if(run&&cardioUsesSteps(run)&&!r.timeSource&&runCompletion(r)==='completed'){
+    if(run&&cardioUsesSteps(run)&&!r.timeSource&&energyRunCompletion(r)==='completed'){
       const start=Date.parse(run.startedAt??r.occurredAt);
       runIntervals.push({record:r,start,end:start+(run.elapsedMinutes??reportedMinutes(run)??0)*60000});
     }

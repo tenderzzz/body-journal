@@ -26,22 +26,27 @@ function revisions(store: HealthStore): LibraryRevision[] {
 }
 function libraryOf(store: HealthStore): PersonalLibrary {
   const prior = revisions(store),
+    currentRecords = store.records(true),
     photos = new Map<string, PersonalLibrary['photos'][number]>();
-  for (const r of [
-    ...store.records(true),
-    ...prior.filter((v) => v.entity === 'record').map((v) => v.doc as HealthRecord),
-  ]) {
+  const collectPhotos = (r: HealthRecord, required: boolean) => {
     for (const a of r.attachments) {
       const key = r.id + '/' + a.sha256;
       if (photos.has(key)) continue;
-      const file = path.join(store.root, 'attachments', r.id, a.sha256 + '.' + a.mime.split('/')[1]);
-      if (!existsSync(file)) throw Error('有原照片尚未到达本机，补齐后可继续迁移。');
+      const preferred = a.file ? path.join(store.root, 'attachments', r.id, path.basename(a.file)) : '';
+      const fallback = path.join(store.root, 'attachments', r.id, a.sha256 + '.' + a.mime.split('/')[1]);
+      const file = preferred && existsSync(preferred) ? preferred : fallback;
+      if (!existsSync(file)) {
+        if (required) throw Error('有原照片尚未到达本机，补齐后可继续迁移。');
+        continue;
+      }
       photos.set(key, {
         record: r.id,
         photo: photoSchema.parse({ hash: a.sha256, bytes: statSync(file).size, mime: a.mime }),
       });
     }
-  }
+  };
+  for (const r of currentRecords) collectPhotos(r, true);
+  for (const v of prior) if (v.entity === 'record') collectPhotos(v.doc as HealthRecord, false);
   return {
     version: 1,
     timezone: store.getSettings().timezone,
@@ -139,6 +144,27 @@ function restoreLibrary(store: HealthStore, data: PersonalLibrary) {
 export class PersonalSync {
   private stamp = '';
   constructor(private store: HealthStore) {}
+  private libraryStamp(store: HealthStore): string {
+    const revSeq = store.db.prepare('SELECT coalesce(max(seq),0) AS s, count(*) AS c FROM revisions').get()!;
+    const recCnt = store.db.prepare('SELECT count(*) AS c FROM records').get()!;
+    const memCnt = store.db.prepare('SELECT count(*) AS c FROM memories').get()!;
+    const msgCnt = store.db.prepare('SELECT count(*) AS c FROM messages').get()!;
+    const cfgHash = createHash('sha256')
+      .update(
+        JSON.stringify([
+          store.getSettings().timezone,
+          store.getSettings().goals,
+          store.getConfig('dishDefinitions'),
+          store.getConfig('coachProfile'),
+          store.getConfig('exerciseAliases'),
+          store.getConfig('exerciseRules'),
+          store.energy.export(),
+        ]),
+      )
+      .digest('hex')
+      .slice(0, 16);
+    return `${revSeq.s}:${revSeq.c}:${recCnt.c}:${memCnt.c}:${msgCnt.c}:${cfgHash}`;
+  }
   async exchange(id: Identity, dir: ExchangeFolder, files: string[]) {
     const store = this.store;
     const history = store.getConfig<HistoryResult[]>('recordAnalysisHistory') ?? [];
@@ -174,7 +200,7 @@ export class PersonalSync {
       if (!ready) throw Error('Mac 已确认。请在 iPhone「同步 → 历史档案」备份、确认后继续。');
       store.setConfig('personalLibraryEnabled', true);
     }
-    const change = String(store.db.prepare('SELECT total_changes() n').get()!.n);
+    const change = this.libraryStamp(store);
     if (this.stamp === change && files.includes('library-' + id.device)) return;
     let addedOperations = false;
     for (const r of store.records(true)) {
@@ -183,19 +209,24 @@ export class PersonalSync {
       if (store.deviceRecords.userChange(r, true)) addedOperations = true;
     }
     const data = validateLibrary(libraryOf(store));
-    // Original bytes are already content addressed. Save a durable cursor before advancing the index.
-    const photosHash = await hashText(JSON.stringify(data.photos)),
-      cursor = store.getConfig<{ hash: string; next: number }>('personalPhotoCursor');
-    let pos = cursor?.hash === photosHash ? cursor.next : 0;
-    while (pos < data.photos.length) {
-      const p = data.photos[pos];
+    // Original bytes are already content addressed. Track uploaded hashes per archive so adding one photo only uploads the new one.
+    const uploadedConfig = store.getConfig<{ archive: string; hashes: string[] }>('personalUploadedPhotos');
+    const uploaded = new Set<string>(uploadedConfig?.archive === id.archive ? uploadedConfig.hashes : []);
+    let dirtyCount = 0;
+    for (const p of data.photos) {
+      if (uploaded.has(p.photo.hash)) continue;
       await dir.photo(p.record, p.photo, true);
-      pos++;
-      if (pos % 12 === 0 || pos === data.photos.length)
-        store.setConfig('personalPhotoCursor', { hash: photosHash, next: pos });
+      uploaded.add(p.photo.hash);
+      dirtyCount++;
+      if (dirtyCount % 12 === 0) {
+        store.setConfig('personalUploadedPhotos', { archive: id.archive, hashes: [...uploaded] });
+      }
+    }
+    if (dirtyCount > 0) {
+      store.setConfig('personalUploadedPhotos', { archive: id.archive, hashes: [...uploaded] });
     }
     await publishLibrary(id, data, dir, files, hashText);
-    this.stamp = String(store.db.prepare('SELECT total_changes() n').get()!.n);
+    this.stamp = this.libraryStamp(store);
     return addedOperations;
   }
 }

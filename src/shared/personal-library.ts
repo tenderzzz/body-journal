@@ -118,6 +118,45 @@ const manifestSchema = z.strictObject({
 });
 export type LibraryManifest = z.infer<typeof manifestSchema>;
 export type Digest = (text: string) => Promise<string>;
+function splitTextChunks(text: string, limit = 100000): string[] {
+  if (!text) return [];
+  const out: string[] = [];
+  for (let i = 0; i < text.length;) {
+    let end = Math.min(i + limit, text.length);
+    if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff)
+      end--;
+    out.push(text.slice(i, end));
+    i = end;
+  }
+  return out;
+}
+function appendArrayChunks<T>(target: string[], items: readonly T[], groupSize = 40) {
+  for (let i = 0; i < items.length; i += groupSize) {
+    const end = Math.min(i + groupSize, items.length);
+    const segment =
+      items
+        .slice(i, end)
+        .map((item) => JSON.stringify(item))
+        .join(',') + (end < items.length ? ',' : '');
+    target.push(...splitTextChunks(segment));
+  }
+}
+function stableLibraryChunks(library: PersonalLibrary): string[] {
+  const chunks: string[] = [];
+  const head =
+    `{"version":${JSON.stringify(library.version)},"timezone":${JSON.stringify(library.timezone)},` +
+    `"goals":${JSON.stringify(library.goals)},"coach":${JSON.stringify(library.coach)},` +
+    `"rules":${JSON.stringify(library.rules)},"aliases":${JSON.stringify(library.aliases)},` +
+    `"dishes":${JSON.stringify(library.dishes)},"definitions":${JSON.stringify(library.definitions)},` +
+    `"memories":${JSON.stringify(library.memories)},"messages":[`;
+  chunks.push(...splitTextChunks(head));
+  appendArrayChunks(chunks, library.messages, 40);
+  chunks.push('],"revisions":[');
+  appendArrayChunks(chunks, library.revisions, 40);
+  const tail = `],"energy":${JSON.stringify(library.energy)},"photos":${JSON.stringify(library.photos)}}`;
+  chunks.push(...splitTextChunks(tail));
+  return chunks;
+}
 export async function publishLibrary(
   id: Identity,
   library: PersonalLibrary,
@@ -125,12 +164,14 @@ export async function publishLibrary(
   files: string[],
   hash: Digest,
 ) {
-  const text = JSON.stringify(library),
+  const rawChunks = stableLibraryChunks(library),
+    text = rawChunks.join(''),
     sum = await hash(text),
     index = 'library-' + id.device,
     known = new Set(files);
+  let previous: LibraryManifest | undefined;
   if (known.has(index)) {
-    const previous = manifestSchema.parse(JSON.parse(await folder.read(index)));
+    previous = manifestSchema.parse(JSON.parse(await folder.read(index)));
     if (
       previous.archive === id.archive &&
       previous.device === id.device &&
@@ -140,19 +181,14 @@ export async function publishLibrary(
       return previous;
   }
   const parts: string[] = [];
-  for (let i = 0; i < text.length;) {
-    let end = Math.min(i + 100000, text.length);
-    if (end < text.length && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff)
-      end--;
-    const chunk = text.slice(i, end),
-      key = await hash(chunk),
+  for (const chunk of rawChunks) {
+    const key = await hash(chunk),
       name = 'part-' + key;
     if (!known.has(name)) {
       await folder.write(name, chunk);
       known.add(name);
     }
     parts.push(key);
-    i = end;
   }
   const manifest: LibraryManifest = {
     version: 1,
@@ -162,6 +198,25 @@ export async function publishLibrary(
     updated: new Date().toISOString(),
   };
   await folder.write(index, JSON.stringify(manifest));
+  if (folder.remove) {
+    const keep = new Set<string>([...parts, ...(previous?.parts ?? [])]);
+    let peerReadable = true;
+    for (const peerFile of files.filter((f) => /^library-[a-f0-9-]{36}$/.test(f) && f !== index)) {
+      try {
+        const peer = manifestSchema.parse(JSON.parse(await folder.read(peerFile)));
+        for (const p of peer.parts) keep.add(p);
+      } catch {
+        peerReadable = false;
+      }
+    }
+    if (peerReadable) {
+      for (const f of files) {
+        if (/^part-[a-f0-9]{64}$/.test(f) && !keep.has(f.slice(5))) {
+          await folder.remove(f).catch(() => {});
+        }
+      }
+    }
+  }
   return manifest;
 }
 export async function pullLibrary(

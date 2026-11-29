@@ -2,7 +2,7 @@ import {parseAnalysisOutput,finishRecordAnalysis,withActivityOverrides} from './
 import {MacReplicas,confirmedPortions,editedPortions,applyPortions} from './device-records';
 import {historyResult,type HistoryResult} from '../../src/shared/personal-library';
 import {detailOf} from '../../src/shared/record-detail';
-import type {SyncRecord} from '../../src/shared/device-sync';
+import {heads,type SyncRecord} from '../../src/shared/device-sync';
 import {isPersonalEvidence} from './memory-evidence';
 import {recordCardio} from '../../src/shared/cardio';
 import {migrateJournalDays} from './day-migration';
@@ -65,6 +65,7 @@ export class HealthStore {
     this.db.exec(`CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, doc TEXT NOT NULL, fingerprint TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS device_records(id TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS revisions(seq INTEGER PRIMARY KEY AUTOINCREMENT, entity TEXT NOT NULL, id TEXT NOT NULL, doc TEXT NOT NULL, at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS revisions_entity_id_seq ON revisions(entity, id, seq DESC);
       CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,doc TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -265,7 +266,15 @@ export class HealthStore {
     const normalized=this.applyingDevice?updated.analysis:updated.analysis?withActivityOverrides(normalizeAnalysis(updated.analysis,updated.text,this.exerciseAliases(),this.exerciseRules()),updated.analysis.activityOverrides):updated.analysis;
     const analysis=normalized&&options?.preserveStrength?{...normalized,sets:updated.analysis!.sets,training:updated.analysis!.training}:normalized;
     const next={...updated,analysis,revision:old.revision+1,updatedAt:iso()};
-    const result=this.transaction(()=>{ this.db.prepare('INSERT INTO revisions(entity,id,doc,at) VALUES(?,?,?,?)').run('record',old.id,JSON.stringify(old),iso()); this.putRecord(next); if(!this.applyingDevice&&(options?.userEdit||this.deviceRecords.get(old.id)?.ops.some(o=>o.record.detail)||this.getConfig('personalLibraryEnabled')))this.deviceRecords.userChange(next); this.invalidate(old.id,new Set(options?.skipInvalidate??[])); return next; });
+    const result=this.transaction(()=>{
+      this.db.prepare('INSERT INTO revisions(entity,id,doc,at) VALUES(?,?,?,?)').run('record',old.id,JSON.stringify(old),iso());
+      this.putRecord(next);
+      const existingReplica=this.deviceRecords.get(old.id);
+      const conflicted=!!existingReplica&&heads(existingReplica).length>1;
+      if(!this.applyingDevice&&(!conflicted||options?.userEdit)&&(options?.userEdit||existingReplica?.ops.some(o=>o.record.detail)||this.getConfig('personalLibraryEnabled')))this.deviceRecords.userChange(next);
+      this.invalidate(old.id,new Set(options?.skipInvalidate??[]),next);
+      return next;
+    });
     this.db.prepare("DELETE FROM memory_episodes WHERE json_extract(doc,'$.recordId')=?").run(old.id);if(!updated.deleted)this.saveEpisode(updated.text,updated.occurredAt,{recordId:old.id,recordRevision:next.revision});
     this.refreshAutomaticMemories(); return result;
   }
@@ -447,9 +456,16 @@ export class HealthStore {
     analysisSchema.parse(analysis);
     return this.commitRevision(old,{...old,analysis,status:analysis.questions.length?'needs_info':'ready'},{preserveStrength:true});
   }
-  private invalidate(id:string,skip:Set<string>=new Set()) {
+  private invalidate(id:string,skip:Set<string>=new Set(),updatedRecord?:HealthRecord) {
     for(const m of this.messages()) if(m.sources.some(s=>s.id===id)) this.putMessage({...m,stale:true});
-    for(const m of this.memories()) if(!skip.has(m.id)&&m.sourceIds.includes(id)) this.db.prepare('UPDATE memories SET doc=? WHERE id=?').run(JSON.stringify({...m,stale:true}),m.id);
+    for(const m of this.memories()) {
+      if(skip.has(m.id)||!m.sourceIds.includes(id))continue;
+      if(updatedRecord&&!updatedRecord.deleted&&m.confirmed&&(m.kind==='food'||m.kind==='fact')&&m.autoManaged===undefined){
+        const linked=(m.evidence??[]).filter(e=>e.recordId===id&&!!e.quote);
+        if(linked.length>0&&linked.every(e=>updatedRecord.text.includes(e.quote)))continue;
+      }
+      this.db.prepare('UPDATE memories SET doc=? WHERE id=?').run(JSON.stringify({...m,stale:true}),m.id);
+    }
     this.invalidateMemoryAnswers();
   }
   memories():Memory[] { return this.db.prepare('SELECT doc FROM memories').all().map(r=>parseJSON<Memory>(r.doc)); }
@@ -794,9 +810,13 @@ export class HealthStore {
   }
   refreshAutomaticMemories() {
     const existing=this.memories(),drafts=automaticMemories(this.records(),existing,this.dishDefinitions(),this.getSettings().timezone),keys=new Set(drafts.map(m=>m.autoKey));
+    const currentList=[...existing];
     this.transaction(()=>{
       for(const draft of drafts){
-        const old=this.memories().find(m=>m.autoKey===draft.autoKey)||(draft.topicKey?this.memories().find(m=>memoryTopic(m.text,m.topicKey)===draft.topicKey&&m.kind===draft.kind&&m.subject===draft.subject):undefined);
+        const oldIdx=currentList.findIndex(m=>m.autoKey===draft.autoKey);
+        const topicIdx=oldIdx<0&&draft.topicKey?currentList.findIndex(m=>memoryTopic(m.text,m.topicKey)===draft.topicKey&&m.kind===draft.kind&&m.subject===draft.subject):-1;
+        const idx=oldIdx>=0?oldIdx:topicIdx;
+        const old=idx>=0?currentList[idx]:undefined;
         if(old&&old.autoManaged===false&&!(old.active&&draft.autoCategory==='preference'&&Date.parse(draft.startsAt)>Date.parse(old.versionStartsAt??old.startsAt)))continue;
         const content={...old,...draft,id:old?.id??randomUUID(),stale:false};
         const comparable=(m:Memory)=>{const {revision,updatedAt,supersedesRevision,...rest}=m;return rest;};
@@ -804,13 +824,14 @@ export class HealthStore {
         if(old)this.db.prepare('INSERT INTO revisions(entity,id,doc,at) VALUES(?,?,?,?)').run('memory',old.id,JSON.stringify(old),iso());
         const next:Memory={...content,revision:old?memoryRevision(old)+1:1,updatedAt:iso(),supersedesRevision:old?memoryRevision(old):undefined};
         this.db.prepare('INSERT INTO memories VALUES(?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc').run(next.id,JSON.stringify(next));
+        if(idx>=0)currentList[idx]=next;else currentList.push(next);
       }
       for(const old of existing)if(old.autoKey&&old.autoManaged!==false&&!keys.has(old.autoKey)&&!old.stale){this.db.prepare('INSERT INTO revisions(entity,id,doc,at) VALUES(?,?,?,?)').run('memory',old.id,JSON.stringify(old),iso());this.db.prepare('UPDATE memories SET doc=? WHERE id=?').run(JSON.stringify({...old,stale:true,revision:memoryRevision(old)+1,updatedAt:iso()}),old.id);}
       this.invalidateMemoryAnswers();
     });
   }
   refreshPersonalization() {
-    const corrections=this.records().filter(r=>!r.dateLocked&&!r.dateResolution).map(r=>({r,date:resolveRecordDate(r.text,r.capturedAt??r.occurredAt,r.timezone)})).filter(x=>x.date&&(x.date.dateOnly?localDay(x.date.occurredAt,x.r.timezone)!==localDay(x.r.occurredAt,x.r.timezone):x.date.occurredAt!==x.r.occurredAt));
+    const corrections=this.records().filter(r=>!r.dateLocked&&!r.dateResolution).map(r=>({r,date:resolveRecordDate(r.text,r.capturedAt??r.occurredAt,r.timezone)})).filter(x=>x.date&&(x.date.dateOnly?journalDay(x.date.occurredAt,x.r.timezone)!==journalDay(x.r.occurredAt,x.r.timezone):x.date.occurredAt!==x.r.occurredAt));
     if(corrections.length)this.backup(path.join(this.root,'backups',`before-date-correction-${Date.now()}.bodyjournal`));
     for(const {r,date} of corrections)this.commitRevision(r,{...r,occurredAt:date!.occurredAt,capturedAt:r.capturedAt??r.occurredAt,timeSource:undefined,dateResolution:{originalAt:r.occurredAt,matchedText:date!.matchedText,dateOnly:date!.dateOnly}});
     this.refreshAutomaticMemories();return corrections.length;

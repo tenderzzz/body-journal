@@ -19,22 +19,112 @@ import { exchange, type ExchangeFolder } from '../../src/shared/device-exchange'
 type Prefs = { device: string; enabled: boolean; folder?: string; archive?: string };
 type Secrets = { read: () => Promise<string>; write: (code: string) => Promise<void> };
 export class NativeFolder implements ExchangeFolder {
+  private sessionProc?: ReturnType<typeof spawn>;
+  private pendingLine?: {
+    resolve: (v: any) => void;
+    reject: (e: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  };
   constructor(
     private binary: string,
     private args: { code: string; folder: string; local: string },
     private active = () => true,
   ) {}
+  async openSession() {
+    if (this.sessionProc) return;
+    const child = spawn(this.binary, ['--session'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.sessionProc = child;
+    let buf = '',
+      err = '';
+    child.stderr.setEncoding('utf8').on('data', (v) => (err += v));
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      buf += chunk;
+      let idx: number;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        if (!line.trim() || !this.pendingLine) continue;
+        const current = this.pendingLine;
+        this.pendingLine = undefined;
+        clearTimeout(current.timer);
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed.ok) current.resolve(parsed.value ?? {});
+          else current.reject(Error(parsed.error || '目录操作未完成，请重试。'));
+        } catch {
+          current.reject(Error('目录读取未完成，请重试。'));
+        }
+      }
+    });
+    const cleanup = (reason?: Error) => {
+      this.sessionProc = undefined;
+      if (this.pendingLine) {
+        const current = this.pendingLine;
+        this.pendingLine = undefined;
+        clearTimeout(current.timer);
+        current.reject(reason ?? Error(err || '目录操作未完成，请重新选择共享目录。'));
+      }
+    };
+    child.once('error', (e) => cleanup(e instanceof Error ? e : Error(String(e))));
+    child.once('close', (code) => {
+      if (code !== 0) cleanup();
+      else cleanup(Error('同步连接已关闭'));
+    });
+    child.stdin.on('error', () => {});
+    await this.sendSessionLine(this.args);
+  }
+  closeSession() {
+    if (!this.sessionProc) return;
+    const proc = this.sessionProc;
+    this.sessionProc = undefined;
+    try {
+      proc.stdin?.end();
+    } catch {}
+  }
+  private sendSessionLine(payload: Record<string, unknown>, timeoutMs = 45000): Promise<any> {
+    return new Promise((resolve, reject) => {
+      if (!this.sessionProc?.stdin) return reject(Error('同步连接未就绪'));
+      const timer = setTimeout(() => {
+        this.pendingLine = undefined;
+        try {
+          this.sessionProc?.kill();
+        } catch {}
+        this.sessionProc = undefined;
+        reject(Error('访问共享目录超时，请检查 iCloud 状态后重试。'));
+      }, timeoutMs);
+      this.pendingLine = { resolve, reject, timer };
+      this.sessionProc.stdin.write(JSON.stringify(payload) + '\n');
+    });
+  }
   call(command: string, args: Record<string, unknown> = {}): Promise<any> {
     if (!this.active()) throw Error('同步已暂停，待发修改保留在本机。');
+    if (this.sessionProc) return this.sendSessionLine({ command, ...args });
     return new Promise((resolve, reject) => {
       const child = spawn(this.binary, [], { stdio: ['pipe', 'pipe', 'pipe'] });
       let out = '',
-        err = '';
+        err = '',
+        settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          child.kill();
+        } catch {}
+        reject(Error('访问共享目录超时，请检查 iCloud 状态后重试。'));
+      }, 45000);
       child.stdout.setEncoding('utf8').on('data', (v) => (out += v));
       child.stderr.setEncoding('utf8').on('data', (v) => (err += v));
-      child.once('error', reject);
+      child.once('error', (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(e);
+      });
       child.stdin.on('error', () => {});
       child.once('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         if (code !== 0) return reject(Error(err || '目录操作未完成，请重新选择共享目录。'));
         try {
           resolve(JSON.parse(out));
@@ -53,6 +143,9 @@ export class NativeFolder implements ExchangeFolder {
   }
   async write(name: string, text: string) {
     await this.call('write', { name, text });
+  }
+  async remove(name: string) {
+    await this.call('remove', { name });
   }
   async photo(record: string, photo: PhotoRef, upload: boolean) {
     await this.call('photo', { record, photo, upload });
@@ -190,28 +283,39 @@ export class MacDeviceSync {
         { folder, code: await this.recovery(), local: path.join(this.store.root, 'attachments') },
         () => this.prefs.enabled,
       );
-      this.store.deviceRecords.backfill();
-      const files = await dir.list();
-      this.report = await exchange({ archive, device }, this.store.deviceRecords.forExchange(files), dir, files);
+      await dir.openSession();
       try {
-        if (await this.personal.exchange({ archive, device }, dir, files)) this.requestedWhileRunning = true;
-      } catch (e) {
-        this.report.issues.push('历史档案：' + (e as Error).message);
-      }
-      const now = new Date();
-      const stamp = [
-        archive,
-        this.store.db.prepare('SELECT total_changes() AS n').get()!.n,
-        this.store.energy.today(now),
-        calendarDay(now.toISOString(), this.store.getSettings().timezone),
-      ].join('/');
-      if (stamp !== this.insightStamp || !files.includes('overview-' + device)) {
+        this.store.deviceRecords.backfill();
+        const files = await dir.list();
+        this.report = await exchange({ archive, device }, this.store.deviceRecords.forExchange(files), dir, files);
         try {
-          await publishInsights(this.store, { archive, device }, dir, files, now);
-          this.insightStamp = stamp;
+          if (await this.personal.exchange({ archive, device }, dir, files)) this.requestedWhileRunning = true;
         } catch (e) {
-          this.report.issues.push('能量和趋势等待更新：' + (e instanceof Error ? e.message : String(e)));
+          this.report.issues.push('历史档案：' + (e as Error).message);
         }
+        const now = new Date();
+        const revSeq = this.store.db.prepare('SELECT coalesce(max(seq),0) AS s, count(*) AS c FROM revisions').get()!;
+        const recCnt = this.store.db.prepare('SELECT count(*) AS c FROM records').get()!;
+        const stamp = [
+          archive,
+          revSeq.s,
+          revSeq.c,
+          recCnt.c,
+          JSON.stringify(this.store.exerciseRules()),
+          JSON.stringify(this.store.energy.export()),
+          this.store.energy.today(now),
+          calendarDay(now.toISOString(), this.store.getSettings().timezone),
+        ].join('/');
+        if (stamp !== this.insightStamp || !files.includes('overview-' + device)) {
+          try {
+            await publishInsights(this.store, { archive, device }, dir, files, now);
+            this.insightStamp = stamp;
+          } catch (e) {
+            this.report.issues.push('能量和趋势等待更新：' + (e instanceof Error ? e.message : String(e)));
+          }
+        }
+      } finally {
+        dir.closeSession();
       }
     } catch (e) {
       this.report = {

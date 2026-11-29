@@ -118,7 +118,7 @@ function namedPreparedFood(info:DishNameInfo):boolean {
  if(info.hasAdditions||main.length<3||/今天|昨天|这次|吃了|吃的|我吃|点了|应该|大概|不知道|一些/u.test(main))return false;
  const simpleName=info.name.replace(/\s*\d+(?:\.\d+)?\s*(?:g|kg|克|千克|ml|毫升)\s*$/iu,'');
  if(/^(?:白|糙|杂粮)?米饭(?:\(熟\))?$|^(?:水煮|煮)?(?:鸡蛋|溏心蛋)$|^(?:蛋白粉|乳清蛋白粉|牛奶|黑咖啡|冰美式|香蕉)$/u.test(simpleName))return false;
- return /包|饺|云吞|馄饨|面|饭|碗|锅|汉堡|沙拉|轻食|贝果|可颂|卷|三明治|便当|套餐|披萨|粥|寿司|烩|汤|饼|咖喱|排|焖|焗|烤/u.test(info.name);
+ return /包|饺|云吞|馄饨|面|米线|米粉|螺蛳粉|河粉|肠粉|饭|碗|锅|麻辣烫|冒菜|汉堡|堡|肉夹馍|沙拉|轻食|贝果|可颂|卷|三明治|便当|套餐|披萨|粥|寿司|烩|汤|饼|咖喱|排|焖|焗|烤/u.test(info.name);
 }
 
 function matchingName(name:string){
@@ -132,7 +132,8 @@ function matchingName(name:string){
  const qualifiers=[
   /(?:去皮|无皮|没(?:有)?(?:鸡)?皮)/u.test(normalized)?'skinless':/带皮|有鸡皮/u.test(normalized)?'skin':undefined,
   normalized.match(/(?:原味|麻辣(?:味)?|香辣(?:味)?|藤椒(?:味)?|酸菜(?:味)?|番茄(?:味)?|葱香(?:味)?|蒜香(?:味)?|奶油(?:味)?|抹茶(?:味)?|巧克力(?:味)?|咖喱(?:味)?)/u)?.[0].replace(/味$/u,''),
-  normalized.match(/(?:\d+|[一二两三四五六七八九十]+)种[^()，,]*/u)?.[0]
+  normalized.match(/(?:\d+|[一二两三四五六七八九十]+)种[^()，,]*/u)?.[0],
+  normalized.match(/(?:单层|双层|三层|超大杯|大杯|中杯|小杯|特大份|大份|中份|小份|加量|全脂|脱脂|低脂|无糖|零糖|半糖|三分糖|五分糖|七分糖|全糖)/u)?.[0]
  ];
  return {info,core,qualifiers};
 }
@@ -148,11 +149,12 @@ export function dishNameSimilarity(a:string,b:string):number{
  if(left.info.key===right.info.key)return 3;
  if(left.info.hasAdditions||right.info.hasAdditions)return 0;
  if(left.qualifiers.some((q,i)=>q&&right.qualifiers[i]&&q!==right.qualifiers[i]))return 0;
+ if(left.qualifiers[3]!==right.qualifiers[3])return 0;
  if(dishIdentityKey(left.info.name.replace(/\([^()]*\)/gu,''))===dishIdentityKey(right.info.name.replace(/\([^()]*\)/gu,'')))return 2.5;
  if(left.core===right.core)return 2;
  const min=Math.min(left.core.length,right.core.length);
  if(min<6||left.core.slice(0,3)!==right.core.slice(0,3))return 0;
- const ingredients=(s:string)=>[...new Set(s.match(/鸡胸|鸡腿|鸡排|鸡|鸭|鹅|牛|猪|羊|鱼|虾|蟹|鲜肉|南瓜|香菇|菌菇|黑椒|奥尔良|芝士|培根/gu)??[])].sort().join('|');
+ const ingredients=(s:string)=>[...new Set(s.match(/鸡胸|鸡腿|鸡排|鸡|鸭|鹅|肥牛|牛|排骨|猪|羊|鱼|虾|蟹|鲜肉|三鲜|白菜|韭菜|芹菜|荠菜|玉米|酸菜|土豆|茄子|豆角|青椒|豆腐|南瓜|香菇|菌菇|黑椒|奥尔良|芝士|培根|火腿/gu)??[])].sort().join('|');
  if(ingredients(left.core)!==ingredients(right.core))return 0;
  const merchant=(s:string)=>s.match(/^.*?(?:餐牌|餐厅|餐馆|食堂|门店|品牌)/u)?.[0];
  if(merchant(left.core)!==merchant(right.core))return 0;

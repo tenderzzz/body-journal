@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { HealthStore } from './core/store';
 import {addDays} from '../src/shared/energy';
-import {localDay} from '../src/shared/stats';
+import {journalDay as localDay} from '../src/shared/dates';
 export function seedDemo(store:HealthStore){
   const today=localDay(new Date().toISOString(),'Asia/Shanghai');
   const at=(days:number,hour=12)=>`${addDays(today,-days)}T${String(hour).padStart(2,'0')}:00:00+08:00`;

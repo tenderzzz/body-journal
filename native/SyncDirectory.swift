@@ -62,6 +62,7 @@ final class SyncDirectory {
   private let marker = "bodyjournal.archive"
   private let markerText = Data("身体手记共享目录 v1".utf8)
   private let guid = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+  private var isBound = false
 
   init(root: URL, code: String) throws {
     let parts = code.split(separator: ".")
@@ -147,13 +148,23 @@ final class SyncDirectory {
     }
     let data = try coordinated(url, writing: false) { try self.localBytes($0, limit: 1024) }
     guard try plain(data, marker) == markerText else { throw JournalFailure("目录标识不一致") }
+    isBound = true
+  }
+  private func removable(_ name: String) -> Bool {
+    name.range(
+      of: "^(ack-\(guid)-\(guid)|view-[a-f0-9]{64}|part-[a-f0-9]{64})$",
+      options: .regularExpression) != nil
   }
   func list() throws -> [String] {
     try coordinated(root, writing: false) { dir in
       let names = try self.fm.contentsOfDirectory(atPath: dir.path)
       for name in names where name.hasPrefix(".") && name.hasSuffix(".icloud") {
         let original = String(name.dropFirst().dropLast(7))
-        if self.allowed(original) { self.download(dir.appendingPathComponent(original)) }
+        if self.allowed(original) && !original.hasPrefix("img-")
+          && !original.hasPrefix("part-") && !original.hasPrefix("view-")
+        {
+          self.download(dir.appendingPathComponent(original))
+        }
       }
       return names.filter { self.allowed($0) && !$0.hasPrefix("img-") }.sorted()
     }
@@ -198,9 +209,30 @@ final class SyncDirectory {
       }
     }
   }
+  func remove(_ name: String) throws {
+    guard removable(name) else { throw JournalFailure("不允许清理该类型的共享文件") }
+    let url = root.appendingPathComponent(name)
+    guard fm.fileExists(atPath: url.path) else { return }
+    var failure: NSError?
+    var innerError: Error?
+    let coordinator = NSFileCoordinator(filePresenter: nil)
+    coordinator.coordinate(writingItemAt: url, options: .forDeleting, error: &failure) { target in
+      if self.fm.fileExists(atPath: target.path) {
+        do { try self.fm.removeItem(at: target) } catch { innerError = error }
+      }
+    }
+    if let error = failure { throw error }
+    if let error = innerError { throw error }
+  }
   func transfer(_ photo: JournalPhoto, local: URL, upload: Bool) throws {
     let name = "img-" + photo.hash
     if upload && fm.fileExists(atPath: local.path) {
+      let target = root.appendingPathComponent(name)
+      if let info = try? target.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+        info.isRegularFile == true, info.fileSize == photo.bytes + 28
+      {
+        return
+      }
       let data = try localBytes(local, limit: photo.bytes)
       try photo.verify(data)
       try write(name, data: data)
@@ -219,7 +251,9 @@ final class SyncDirectory {
   }
   func perform(_ args: [String: Any], localRoot: URL, byRecord: Bool) throws -> [String: Any] {
     let command = args["command"] as? String
-    try bind(create: command == "create")
+    if !isBound || command == "create" || command == "bind" {
+      try bind(create: command == "create")
+    }
     switch command {
     case "create", "bind": return [:]
     case "list": return ["names": try list()]
@@ -230,6 +264,9 @@ final class SyncDirectory {
         throw JournalFailure("变更过大")
       }
       try write(args["name"] as? String ?? "", data: Data(text.utf8))
+      return [:]
+    case "remove":
+      try remove(args["name"] as? String ?? "")
       return [:]
     case "photo":
       guard let raw = args["photo"], let id = args["record"] as? String,

@@ -6,5 +6,5 @@
     "skipLibCheck": true, "noEmit": true, "allowImportingTsExtensions": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["src", "electron", "tests", "vite.config.ts"]
+  "include": ["src", "mobile", "electron", "tests", "vite.config.ts"]
 }

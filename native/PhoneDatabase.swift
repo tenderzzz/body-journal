@@ -12,6 +12,12 @@ final class PhoneDatabase {
     self.root = root
     photos = root.appendingPathComponent("photos", isDirectory: true)
     try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: true)
+    #if os(iOS)
+      try? FileManager.default.setAttributes(
+        [.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: root.path)
+      try? FileManager.default.setAttributes(
+        [.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: photos.path)
+    #endif
     var privateRoot = root
     var values = URLResourceValues()
     values.isExcludedFromBackup = true
@@ -52,7 +58,9 @@ final class PhoneDatabase {
       var values: [String] = []
       while true {
         switch sqlite3_step(stmt) {
-        case SQLITE_ROW: values.append(String(cString: sqlite3_column_text(stmt, 0)))
+        case SQLITE_ROW:
+          let text = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+          values.append(text)
         case SQLITE_DONE: return values
         default: throw failure()
         }
@@ -70,9 +78,12 @@ final class PhoneDatabase {
     var target: OpaquePointer?
     guard sqlite3_open(dest.appendingPathComponent("journal.sqlite").path, &target) == SQLITE_OK else { sqlite3_close(target); throw failure() }
     defer { sqlite3_close(target) }
-    guard let backup = sqlite3_backup_init(target, "main", db, "main") else { throw failure() }
+    let targetFailure = {
+      JournalFailure("本机备份失败，请检查可用空间。 " + String(cString: sqlite3_errmsg(target)))
+    }
+    guard let backup = sqlite3_backup_init(target, "main", db, "main") else { throw targetFailure() }
     let step = sqlite3_backup_step(backup, -1), finish = sqlite3_backup_finish(backup)
-    guard step == SQLITE_DONE, finish == SQLITE_OK else { throw failure() }
+    guard step == SQLITE_DONE, finish == SQLITE_OK else { throw targetFailure() }
     try fm.copyItem(at: photos, to: dest.appendingPathComponent("photos"))
     try set("personalBackup", name)
     completed = true

@@ -7,9 +7,12 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
 
-        window = UIWindow(windowScene: windowScene)
-        window?.rootViewController = JournalViewController()
-        window?.makeKeyAndVisible()
+        if window == nil {
+            let mainWindow = UIWindow(windowScene: windowScene)
+            mainWindow.rootViewController = JournalViewController()
+            mainWindow.makeKeyAndVisible()
+            window = mainWindow
+        }
 
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
     }

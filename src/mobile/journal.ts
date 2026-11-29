@@ -186,8 +186,14 @@ export class PhoneJournalModel implements ReplicaStore {
     const downloaded = await pullLibrary(id.archive, folder, files, oldHash ?? undefined);
     let library = await this.library();
     if (downloaded) {
-      const checked = await this.call<{ hex: string }>('modelDigest', { text: downloaded.text });
-      if (checked.hex !== downloaded.manifest.hash) throw Error('完整档案校验失败，已保留上次副本。');
+      let hex = '';
+      if (globalThis.crypto?.subtle) {
+        const buf = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(downloaded.text));
+        hex = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+      } else {
+        hex = (await this.call<{ hex: string }>('modelDigest', { text: downloaded.text })).hex;
+      }
+      if (hex !== downloaded.manifest.hash) throw Error('完整档案校验失败，已保留上次副本。');
       library = validateLibrary(JSON.parse(downloaded.text));
       await this.call('personalBackup');
       await this.setPersonal('library', library);
@@ -340,12 +346,27 @@ export class PhoneJournalModel implements ReplicaStore {
       const selected = state && heads(state).find((o) => o.id === choice);
       const { archive, device } = await this.identity();
       if (!prior || !state || !selected || !archive) throw stale();
-      const next = appendLocal(
-        state,
-        { ...selected.record, text: text ?? selected.record.text },
-        { archive, device },
-        parents,
-      );
+      const nextText = text ?? selected.record.text;
+      const textChanged = nextText !== selected.record.text;
+      const mergedRecord: PhoneRecord = {
+        ...selected.record,
+        text: nextText,
+        ...(textChanged && selected.record.detail
+          ? {
+              detail: {
+                ...selected.record.detail,
+                revision: selected.record.detail.revision + 1,
+                updatedAt: new Date().toISOString(),
+                pending: true,
+                status: 'pending',
+                analysis: selected.record.detail.analysis
+                  ? { ...selected.record.detail.analysis, macros: null }
+                  : null,
+              },
+            }
+          : {}),
+      };
+      const next = appendLocal(state, mergedRecord, { archive, device }, parents);
       return this.write(this.fromReplica(prior, next), next, prior);
     });
   }
@@ -378,6 +399,9 @@ export class PhoneJournalModel implements ReplicaStore {
           read: async (name) => (await command<{ text: string }>('read', { name })).text,
           write: async (name, text) => {
             await command('write', { name, text });
+          },
+          remove: async (name) => {
+            await command('remove', { name });
           },
           photo: async (record, photo, upload) => {
             await command('photo', { record, photo, upload });
