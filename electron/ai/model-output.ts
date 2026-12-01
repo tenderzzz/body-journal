@@ -1,5 +1,10 @@
 import {memoryChangeSchema} from '../core/validation';
+import {isWaterBasedDrink} from '../../src/shared/food';
 type ObjectValue=Record<string,unknown>;
+function isZeroMacro(m:unknown):boolean {
+ if(!object(m))return false;
+ return ['kcal','protein','carbs','fat'].every(k=>object(m[k])&&Number((m[k] as ObjectValue).low)===0&&Number((m[k] as ObjectValue).high)===0);
+}
 const object=(value:unknown):value is ObjectValue=>!!value&&typeof value==='object'&&!Array.isArray(value);
 function optionalNulls(value:unknown,fields:string[]):unknown {
  if(!object(value))return value;
@@ -45,6 +50,20 @@ export function normalizeModelOutput(value:unknown,purpose:'analysis'|'chat'):{v
     // Preserve supplied ids (including invalid ones for strict validation).
     if(i.foodId===undefined)i.foodId=null;
     i.nutrition=optionalNulls(i.nutrition,['per100g','labelBasis','perBasis','densityGramsPerMl','provenance','labelEvidence','labelAttachmentSha256','productId']);
+    if(object(i.amount)&&object(i.nutrition)&&!i.nutrition.densityGramsPerMl){
+     const name=typeof i.name==='string'?i.name:'',query=typeof i.catalogQuery==='string'?i.catalogQuery:'';
+     const n=i.nutrition as ObjectValue,amt=i.amount as ObjectValue;
+     if(amt.unit==='ml'){
+      const massMacro=!n.perBasis&&object(n.per100g)?n.per100g:object(n.labelBasis)&&(n.labelBasis as ObjectValue).unit==='g'&&object(n.perBasis)?n.perBasis:undefined;
+      const basisQty=object(n.labelBasis)&&typeof (n.labelBasis as ObjectValue).quantity==='number'?Number((n.labelBasis as ObjectValue).quantity):100;
+      if(massMacro&&(isZeroMacro(massMacro)||(n.source==='estimate'||!n.labelEvidence)&&isWaterBasedDrink(name,query))){
+       const basisText=typeof n.basis==='string'?n.basis:'饮品估算';
+       const nextNut:ObjectValue={...n,source:'estimate',basis:basisText.includes('ml')?basisText:`${basisText}（水基饮品按每${basisQty}ml估算）`,labelBasis:{quantity:basisQty,unit:'ml'},perBasis:massMacro};
+       delete nextNut.per100g;
+       i.nutrition=nextNut;
+      }
+     }
+    }
    }return i;
   });
   if(Array.isArray(next.memories))next.memories=next.memories.map(item=>optionalNulls(item,['expiresAt']));

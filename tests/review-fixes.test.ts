@@ -18,6 +18,7 @@ import { appendLocal, emptyReplica, type PhoneRecord } from '../src/shared/devic
 import { exchange, type ExchangeFolder } from '../src/shared/device-exchange';
 import { publishLibrary, pullLibrary, validateLibrary, type PersonalLibrary } from '../src/shared/personal-library';
 import { publishInsights } from '../electron/core/phone-insights';
+import { foodCandidatePreset, matchDrinkOrderPreset } from '../src/shared/food';
 
 test('exercisePart classifies leg curls, straight-arm pulldowns and bench flyes into accurate muscle groups', () => {
   assert.equal(exercisePart('坐姿腿弯举'), 'legs');
@@ -391,4 +392,401 @@ test('stable library chunking reuses historical revision parts and garbage-colle
   );
   await publishInsights(store, mac, folder, await folder.list(), new Date('2026-11-20T22:00:00+08:00'));
   assert.ok(removed.some((f) => f.startsWith('view-')));
+});
+
+test('water-based drinks in ml meals aggregate cleanly across model unit shapes without relaxing oil/sauce unit checks', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bodyjournal-drink-units-'));
+  const catalog = new FoodCatalog([
+    {
+      id: 99001,
+      description: 'Beverages, carbonated, cola, diet',
+      kcal: 0,
+      protein: 0,
+      carbs: 0,
+      fat: 0,
+      source: 'test-usda',
+    },
+  ]);
+  const store = new HealthStore(dir, catalog, path.join(dir, 'inbox'), false);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const baseItems = [
+    {
+      name: '无面包蛋魂牛肉汉堡',
+      foodId: null,
+      grams: { low: 180, high: 220 },
+      amount: { low: 1, high: 1, unit: 'serving' as const },
+      assumption: '1个无面包汉堡',
+      nutrition: {
+        source: 'estimate' as const,
+        basis: '快餐估算',
+        per100g: {
+          kcal: { low: 210, high: 240 },
+          protein: { low: 18, high: 21 },
+          carbs: { low: 3, high: 5 },
+          fat: { low: 14, high: 17 },
+        },
+      },
+    },
+  ];
+  const mealText = '牛约堡，无面包蛋魂牛肉汉堡x1，奥尔良鸡腿x2，酥皮蛋挞x1，无糖可乐330ml';
+
+  // Shape 1: amount in ml + per100g estimate (or label without density)
+  const m1 = store.importEnvelope({
+    version: 1,
+    id: 'meal-cola-ml-per100g',
+    kind: 'meal',
+    text: mealText,
+    occurredAt: '2026-11-30T18:30:00+08:00',
+    timezone: 'Asia/Shanghai',
+  }).record;
+  const res1 = store.applyAnalysis(
+    m1.id,
+    {
+      summary: '牛约堡套餐与无糖可乐',
+      questions: [],
+      assumptions: [],
+      ingredients: [
+        ...baseItems,
+        {
+          name: '无糖可乐',
+          foodId: null,
+          grams: { low: 0, high: 0 },
+          amount: { low: 330, high: 330, unit: 'ml' },
+          assumption: '330ml罐装',
+          nutrition: {
+            source: 'estimate',
+            basis: '每100g营养估算',
+            per100g: {
+              kcal: { low: 0, high: 1 },
+              protein: { low: 0, high: 0 },
+              carbs: { low: 0, high: 0.1 },
+              fat: { low: 0, high: 0 },
+            },
+          },
+        },
+      ],
+    },
+    'chatgpt',
+    m1.revision,
+  );
+  assert.equal(res1.status, 'ready');
+  assert.deepEqual(res1.analysis!.unmatched, []);
+
+  // Shape 2: amount in serving + grams: 330 + labelBasis: 100ml
+  const m2 = store.importEnvelope({
+    version: 1,
+    id: 'meal-cola-serving-100ml',
+    kind: 'meal',
+    text: mealText,
+    occurredAt: '2026-11-30T19:00:00+08:00',
+    timezone: 'Asia/Shanghai',
+  }).record;
+  const res2 = store.applyAnalysis(
+    m2.id,
+    {
+      summary: '牛约堡套餐与无糖可乐',
+      questions: [],
+      assumptions: [],
+      ingredients: [
+        ...baseItems,
+        {
+          name: '无糖可乐',
+          foodId: null,
+          grams: { low: 330, high: 330 },
+          amount: { low: 1, high: 1, unit: 'serving' },
+          assumption: '1罐330ml',
+          nutrition: {
+            source: 'estimate',
+            basis: '每100ml无糖可乐',
+            labelBasis: { quantity: 100, unit: 'ml' },
+            perBasis: {
+              kcal: { low: 0, high: 0 },
+              protein: { low: 0, high: 0 },
+              carbs: { low: 0, high: 0 },
+              fat: { low: 0, high: 0 },
+            },
+          },
+        },
+      ],
+    },
+    'chatgpt',
+    m2.revision,
+  );
+  assert.equal(res2.status, 'ready');
+  assert.deepEqual(res2.analysis!.unmatched, []);
+  assert.deepEqual(res2.analysis!.ingredients![1].amount, { low: 330, high: 330, unit: 'ml' });
+
+  // Shape 3: omitted amount (grams: 330) + labelBasis: 100ml, and Shape 4: USDA catalog foodId with ml amount
+  const m3 = store.importEnvelope({
+    version: 1,
+    id: 'meal-cola-grams-and-catalog',
+    kind: 'meal',
+    text: mealText,
+    occurredAt: '2026-11-30T19:30:00+08:00',
+    timezone: 'Asia/Shanghai',
+  }).record;
+  const res3 = store.applyAnalysis(
+    m3.id,
+    {
+      summary: '牛约堡套餐与无糖可乐',
+      questions: [],
+      assumptions: [],
+      ingredients: [
+        ...baseItems,
+        {
+          name: '无糖可乐',
+          foodId: 99001,
+          grams: { low: 0, high: 0 },
+          amount: { low: 330, high: 330, unit: 'ml' },
+          assumption: '330ml',
+        },
+      ],
+    },
+    'chatgpt',
+    m3.revision,
+  );
+  assert.equal(res3.status, 'ready');
+  assert.deepEqual(res3.analysis!.unmatched, []);
+
+  // Shape 4: omitted amount (grams: 330) + labelBasis: 100ml
+  const m4 = store.importEnvelope({
+    version: 1,
+    id: 'meal-cola-omitted-amount',
+    kind: 'meal',
+    text: mealText,
+    occurredAt: '2026-11-30T19:45:00+08:00',
+    timezone: 'Asia/Shanghai',
+  }).record;
+  const res4 = store.applyAnalysis(
+    m4.id,
+    {
+      summary: '牛约堡套餐与无糖可乐',
+      questions: [],
+      assumptions: [],
+      ingredients: [
+        ...baseItems,
+        {
+          name: '无糖可乐',
+          foodId: null,
+          grams: { low: 330, high: 330 },
+          assumption: '330ml',
+          nutrition: {
+            source: 'estimate',
+            basis: '每100ml无糖可乐',
+            labelBasis: { quantity: 100, unit: 'ml' },
+            perBasis: {
+              kcal: { low: 0, high: 1 },
+              protein: { low: 0, high: 0 },
+              carbs: { low: 0, high: 0 },
+              fat: { low: 0, high: 0 },
+            },
+          },
+        },
+      ],
+    },
+    'chatgpt',
+    m4.revision,
+  );
+  assert.equal(res4.status, 'ready');
+  assert.deepEqual(res4.analysis!.unmatched, []);
+  assert.deepEqual(res4.analysis!.ingredients![1].amount, { low: 330, high: 330, unit: 'ml' });
+
+  // Non-water seasoning liquid without density MUST still fail unit check
+  const mSauce = store.importEnvelope({
+    version: 1,
+    id: 'meal-sauce-strict',
+    kind: 'meal',
+    text: '合成调味液20ml',
+    occurredAt: '2026-11-30T20:00:00+08:00',
+    timezone: 'Asia/Shanghai',
+  }).record;
+  assert.throws(
+    () =>
+      store.applyAnalysis(
+        mSauce.id,
+        {
+          summary: '测试调味液',
+          questions: [],
+          assumptions: [],
+          ingredients: [
+            {
+              name: '合成调味液',
+              foodId: null,
+              grams: { low: 0, high: 0 },
+              amount: { low: 20, high: 20, unit: 'ml' },
+              assumption: '20ml',
+              nutrition: {
+                source: 'estimate',
+                basis: '每100g估算',
+                per100g: {
+                  kcal: { low: 150, high: 200 },
+                  protein: { low: 2, high: 3 },
+                  carbs: { low: 15, high: 20 },
+                  fat: { low: 8, high: 12 },
+                },
+              },
+            },
+          ],
+        },
+        'chatgpt',
+        mSauce.revision,
+      ),
+    /合成调味液（计量单位或密度待补充）/,
+  );
+});
+
+test('renaming a saved common drink or food keeps linkage and stops re-recommending the original order text', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bodyjournal-costa-rename-'));
+  const store = new HealthStore(dir, new FoodCatalog([]), path.join(dir, 'inbox'), false);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const order = 'costa拿铁530ml，无糖，脱脂牛奶';
+  for (const day of ['25', '27', '29']) {
+    const r = store.importEnvelope({
+      version: 1,
+      id: `costa-day-${day}`,
+      kind: 'meal',
+      text: order,
+      occurredAt: `2026-11-${day}T09:00:00+08:00`,
+      timezone: 'Asia/Shanghai',
+    }).record;
+    store.applyAnalysis(
+      r.id,
+      {
+        summary: 'Costa脱脂无糖拿铁',
+        questions: [],
+        assumptions: [],
+        ingredients: [
+          {
+            name: '拿铁咖啡（脱脂牛奶，无糖）',
+            foodId: null,
+            grams: { low: 0, high: 0 },
+            amount: { low: 530, high: 530, unit: 'ml' },
+            assumption: '530ml大杯',
+            nutrition: {
+              source: 'estimate',
+              basis: '每100ml脱脂拿铁估算',
+              labelBasis: { quantity: 100, unit: 'ml' },
+              perBasis: {
+                kcal: { low: 34, high: 36 },
+                protein: { low: 3.2, high: 3.4 },
+                carbs: { low: 4.8, high: 5.0 },
+                fat: { low: 0.1, high: 0.2 },
+              },
+            },
+          },
+        ],
+      },
+      'chatgpt',
+      r.revision,
+    );
+  }
+
+  // Verify matchDrinkOrderPreset handles Chinese modifier/brand reorderings while rejecting conflicts
+  assert.ok(
+    matchDrinkOrderPreset(
+      [{ name: '拿铁（Costa）', labelBasis: { quantity: 530, unit: 'ml' }, perServing: { kcal: 185, protein: 17, carbs: 26, fat: 0.8 } }],
+      order,
+    ),
+  );
+  assert.ok(
+    matchDrinkOrderPreset(
+      [{ name: 'Costa无糖脱脂拿铁', labelBasis: { quantity: 530, unit: 'ml' }, perServing: { kcal: 185, protein: 17, carbs: 26, fat: 0.8 } }],
+      order,
+    ),
+  );
+  assert.equal(
+    matchDrinkOrderPreset(
+      [{ name: '冰美式', servingGrams: 360, perServing: { kcal: 7.2, protein: 0.4, carbs: 0.9, fat: 0.2 } }],
+      order,
+    ),
+    undefined,
+  );
+  assert.equal(
+    matchDrinkOrderPreset(
+      [{ name: 'Costa香草拿铁', labelBasis: { quantity: 530, unit: 'ml' }, perServing: { kcal: 240, protein: 16, carbs: 38, fat: 2 } }],
+      order,
+    ),
+    undefined,
+  );
+
+  // Workflow A: Legacy state where user clicked "加入常用食物" and renamed directly to "Costa咖啡" without aliases or sourceIds
+  const cand = store.foodCandidates(false).find((c) => c.name === order);
+  assert.ok(cand);
+  assert.equal(cand.meals, 3);
+  const initialPreset = foodCandidatePreset(cand);
+  const savedLegacy = store.saveMemory({
+    kind: 'food',
+    text: 'Costa咖啡',
+    food: { ...initialPreset, name: 'Costa咖啡', aliases: [] },
+    startsAt: '2026-11-29T10:00:00+08:00',
+    expiresAt: null,
+    sourceIds: [],
+    active: true,
+    confirmed: true,
+  });
+  // Before migration, "Costa咖啡" lacks "拿铁" and has no revision history or sourceIds; migration links it automatically
+  const migratedCount = store.migrateFoodRenameAliases();
+  assert.equal(migratedCount, 1);
+  assert.equal(store.foodCandidates(false).some((c) => c.name === order), false);
+
+  // Subsequent meal with original order text automatically applies the renamed preset
+  const nextMeal = store.importEnvelope({
+    version: 1,
+    id: 'costa-day-30',
+    kind: 'meal',
+    text: order,
+    occurredAt: '2026-11-30T09:00:00+08:00',
+    timezone: 'Asia/Shanghai',
+  }).record;
+  const nextRes = store.applyAnalysis(
+    nextMeal.id,
+    {
+      summary: 'Costa拿铁',
+      questions: [],
+      assumptions: [],
+      ingredients: [
+        {
+          name: '无糖脱脂拿铁',
+          foodId: null,
+          grams: { low: 0, high: 0 },
+          amount: { low: 530, high: 530, unit: 'ml' },
+          assumption: '530ml',
+          nutrition: {
+            source: 'estimate',
+            basis: '临时估算',
+            labelBasis: { quantity: 100, unit: 'ml' },
+            perBasis: {
+              kcal: { low: 50, high: 50 },
+              protein: { low: 3, high: 3 },
+              carbs: { low: 5, high: 5 },
+              fat: { low: 2, high: 2 },
+            },
+          },
+        },
+      ],
+    },
+    'chatgpt',
+    nextMeal.revision,
+  );
+  assert.equal(nextRes.analysis!.ingredients![0].nutrition!.provenance, 'preset');
+  assert.equal(nextRes.analysis!.macros!.kcal.low, initialPreset.perServing.kcal);
+
+  // Workflow B: Renaming an existing saved food via saveMemory automatically preserves the old name in aliases
+  const renamedAgain = store.saveMemory(
+    {
+      ...store.memories().find((m) => m.id === savedLegacy.id)!,
+      text: '常喝Costa脱脂拿铁',
+      food: { ...initialPreset, name: '常喝Costa脱脂拿铁', aliases: [] },
+    },
+    savedLegacy.id,
+  );
+  assert.ok(renamedAgain.food!.aliases!.includes('Costa咖啡'));
 });

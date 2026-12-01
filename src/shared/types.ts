@@ -9,7 +9,7 @@ export type MealSlot = 'breakfast'|'lunch'|'dinner'|'other';
 export type FoodCandidate = {
  name:string; meals:number; days:number; latestAt:string; source:'label'|'estimate'|'catalog';
  latestAmount:Range&{unit:FoodUnit}; labelBasis:FoodBasis; perBasis:Macro; densityGramsPerMl?:number;
- latestGrams?:Range; per100g?:Macro;
+ latestGrams?:Range; per100g?:Macro; recordIds?:string[];
 };
 export type Attachment = { name: string; mime: string; sha256: string; file: string };
 export type TrainingPart='chest'|'back'|'shoulders'|'legs'|'mixed'|'unknown';

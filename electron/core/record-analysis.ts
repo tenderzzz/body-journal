@@ -1,6 +1,6 @@
-import type { Analysis, HealthRecord, ModelRun, FoodPreset, ExerciseRules } from '../../src/shared/types';
+import type { Analysis, HealthRecord, ModelRun, FoodPreset, ExerciseRules, Macro } from '../../src/shared/types';
 import { normalizeAnalysis, type ExerciseAlias } from '../../src/shared/exercises';
-import { prepareMealIngredients, ingredientIdentity } from '../../src/shared/food';
+import { prepareMealIngredients, ingredientIdentity, ingredientScale, ingredientAmount, isWaterBasedDrink } from '../../src/shared/food';
 import { mealLabel, mealSlot } from '../../src/shared/meals';
 import { analysisSchema } from './validation';
 import { localAnalysisSchema } from '../../src/shared/record-detail';
@@ -175,6 +175,148 @@ export function finishRecordAnalysis(
         },
       ).filter((i) => !exclusions.has(ingredientIdentity(i))),
     };
+    if (engine !== 'local' && a.ingredients) {
+      const allMlInText = [...old.text.matchAll(/(\d+(?:\.\d+)?)\s*(?:ml|毫升)/gi)];
+      const drinkCount = a.ingredients.filter((x) =>
+        isWaterBasedDrink(x.name, `${x.catalogQuery ?? ''} ${x.nutrition?.basis ?? ''}`),
+      ).length;
+      const isZeroMacro = (m?: Macro) =>
+        !!m &&
+        (['kcal', 'protein', 'carbs', 'fat'] as const).every((k) => m[k].low === 0 && m[k].high === 0);
+      a = {
+        ...a,
+        ingredients: a.ingredients.map((item) => {
+          if (item.excludedFromTotal || ingredientScale(item)) return item;
+          const catFood = item.foodId !== null ? context.catalog.get(item.foodId) : undefined;
+          const fullCat =
+            catFood &&
+            catFood.kcal !== null &&
+            catFood.protein !== null &&
+            catFood.carbs !== null &&
+            catFood.fat !== null
+              ? catFood
+              : undefined;
+          const r = (v: number) => ({ low: v, high: v });
+          const catMacro: Macro | undefined = fullCat
+            ? {
+                kcal: r(fullCat.kcal!),
+                protein: r(fullCat.protein!),
+                carbs: r(fullCat.carbs!),
+                fat: r(fullCat.fat!),
+              }
+            : undefined;
+          const n = item.nutrition;
+          const isDrink = isWaterBasedDrink(
+            item.name,
+            `${item.catalogQuery ?? ''} ${fullCat?.description ?? ''} ${n?.basis ?? ''}`,
+          );
+          const anyMacro = n?.perBasis ?? n?.per100g ?? catMacro;
+          const isZero = isZeroMacro(anyMacro);
+          if (!isDrink && !isZero) return item;
+          const amt = ingredientAmount(item);
+          const escaped = item.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const nearMl = old.text.match(
+            new RegExp(`${escaped}[^\\n，,；;]{0,12}?(\\d+(?:\\.\\d+)?)\\s*(?:ml|毫升)`, 'i'),
+          );
+          const textMl = nearMl
+            ? Number(nearMl[1])
+            : allMlInText.length === 1 && drinkCount === 1
+              ? Number(allMlInText[0][1])
+              : 0;
+          if (amt.unit === 'ml') {
+            const massMacro =
+              !n?.perBasis && n?.per100g
+                ? n.per100g
+                : n?.labelBasis?.unit === 'g' && n.perBasis
+                  ? n.perBasis
+                  : catMacro;
+            const basisQty = n?.labelBasis?.unit === 'g' ? n.labelBasis.quantity : 100;
+            if (massMacro) {
+              const basisNote = n?.basis
+                ? `${n.basis}${n.basis.includes('ml') ? '' : `（水基饮品按每${basisQty}ml估算）`}`
+                : fullCat
+                  ? `参考食材库“${fullCat.zh ?? fullCat.description}”（水基饮品按每100ml估算）`
+                  : '饮品估算（按每100ml估算）';
+              return {
+                ...item,
+                foodId: null,
+                nutrition: {
+                  ...n,
+                  source: n?.provenance === 'preset' ? n.source : ('estimate' as const),
+                  basis: basisNote,
+                  labelBasis: { quantity: basisQty, unit: 'ml' as const },
+                  perBasis: massMacro,
+                  per100g: undefined,
+                },
+              };
+            }
+          }
+          if (amt.unit === 'g' && n?.labelBasis?.unit === 'ml' && n.perBasis) {
+            if (!item.amount && item.grams.low > 0 && textMl > 0) {
+              return { ...item, amount: { ...item.grams, unit: 'ml' as const } };
+            }
+            return {
+              ...item,
+              nutrition: {
+                ...n,
+                ...(n.provenance !== 'preset' ? { source: 'estimate' as const } : {}),
+                densityGramsPerMl: 1,
+              },
+            };
+          }
+          if (amt.unit === 'serving') {
+            const hasGramTotal = item.grams.low > 0 && item.grams.high >= item.grams.low;
+            const resolvedMlRange =
+              n?.labelBasis?.unit === 'ml' && hasGramTotal
+                ? { low: item.grams.low, high: item.grams.high }
+                : textMl > 0
+                  ? {
+                      low: Math.round(amt.low * textMl * 100) / 100,
+                      high: Math.round(amt.high * textMl * 100) / 100,
+                    }
+                  : n?.labelBasis?.unit === 'ml' && n.labelBasis.quantity !== 100
+                    ? {
+                        low: Math.round(amt.low * n.labelBasis.quantity * 100) / 100,
+                        high: Math.round(amt.high * n.labelBasis.quantity * 100) / 100,
+                      }
+                    : undefined;
+            if (resolvedMlRange && n?.labelBasis?.unit === 'ml' && n.perBasis) {
+              return {
+                ...item,
+                amount: { ...resolvedMlRange, unit: 'ml' as const },
+              };
+            }
+            const baseMacro = n?.per100g ?? catMacro;
+            if (resolvedMlRange && baseMacro) {
+              return {
+                ...item,
+                foodId: null,
+                amount: { ...resolvedMlRange, unit: 'ml' as const },
+                nutrition: {
+                  source: 'estimate' as const,
+                  basis: `${n?.basis ?? '饮品估算'}（水基饮品按每100ml估算）`,
+                  labelBasis: { quantity: 100, unit: 'ml' as const },
+                  perBasis: baseMacro,
+                },
+              };
+            }
+          }
+          if (isZero && anyMacro) {
+            return {
+              ...item,
+              foodId: null,
+              nutrition: {
+                source: 'estimate' as const,
+                basis: n?.basis ?? '零热量饮品估算',
+                labelBasis: { quantity: amt.unit === 'serving' ? 1 : 100, unit: amt.unit },
+                perBasis: anyMacro,
+              },
+            };
+          }
+          return item;
+        }),
+      };
+    }
     const sourceNotes = a
       .ingredients!.filter((i) => i.nutrition?.provenance === 'preset')
       .map(

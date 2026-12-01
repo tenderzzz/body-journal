@@ -159,6 +159,7 @@ async function invoke(action:string,payload:any) {
 function runStoreMigrations(){
   store.migrate016();store.repairExerciseAliases();store.migrateExerciseRules();store.migrateSeatedPress();store.migrateMemoryTopics();store.migrateTrainingNotationParsing();store.migrateMealFollowupContext();store.migrateMealFormattingEdits();store.migrateEnergyParsing();store.migrateCardio();
   store.recoverSwimmingAnalyses();
+  store.migrateFoodRenameAliases();
   store.refreshPersonalization();
 }
 async function restartInbox(){

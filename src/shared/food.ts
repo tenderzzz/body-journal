@@ -11,6 +11,74 @@ export function labelBasisOf(preset:FoodPreset):FoodBasis {
 export const foodServingLabel=(preset:FoodPreset)=>{const b=labelBasisOf(preset);return `${b.quantity}${FOOD_UNIT_NAMES[b.unit]}`;};
 // Parentheses retain flavor and specification. Punctuation itself is not product identity.
 export const normalizeFoodName=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[\s，,、。·：:()（）\[\]【】]/g,'');
+const DRINK_CORE=/拿铁|奶茶|美式|卡布奇诺|馥芮白|摩卡|冷萃|咖啡|乌龙茶|绿茶|红茶|茉莉花茶|柠檬茶|冰红茶|果茶|无糖茶|纯茶|茶饮|可乐|雪碧|芬达|七喜|汽水|碳酸饮料|苏打水|气泡水|矿泉水|纯净水|饮用水|柠檬水|电解质水|运动饮料|脉动|宝矿力|酸奶|豆浆|豆奶|脱脂牛奶|全脂牛奶|纯牛奶|牛乳|牛奶|燕麦奶|椰子水|椰汁|果汁|橙汁|苹果汁|蛋白饮|cola|soda|sparklingwater|coffee|latte|americano|cappuccino|espresso|soymilk|juice/iu;
+export function isWaterBasedDrink(name:string,extra=''):boolean {
+ const text=`${name} ${extra}`;
+ if(/食用油|橄榄油|菜籽油|大豆油|花生油|香油|黄油|牛油|猪油|辣椒油|酱油|蚝油|沙拉酱|蛋黄酱|花生酱|芝麻酱|果酱|酱汁|调味液|调味汁|料汁|蜂蜜|糖浆|炼乳|淡奶油|稀奶油|奶油|芝士|\boil\b|\bsauce\b|\bsyrup\b|\bhoney\b|\bcream\b/iu.test(text))return false;
+ return DRINK_CORE.test(text);
+}
+function drinkSugarTag(s:string):string|undefined {
+ if(/无糖|零糖|0糖|不另外加糖|不加糖|zero|diet/iu.test(s))return 'zero';
+ if(/微糖|三分糖|3分糖/u.test(s))return 'light';
+ if(/少糖/u.test(s))return 'less';
+ if(/半糖|五分糖|5分糖/u.test(s))return 'half';
+ if(/七分糖|7分糖/u.test(s))return 'seven';
+ if(/全糖|正常糖|标准糖/u.test(s))return 'full';
+ return undefined;
+}
+function drinkMilkTag(s:string):string|undefined {
+ if(/脱脂/u.test(s))return 'skim';
+ if(/全脂/u.test(s))return 'whole';
+ if(/燕麦/u.test(s))return 'oat';
+ if(/生椰|椰乳/u.test(s))return 'coconut';
+ if(/厚乳/u.test(s))return 'thick';
+ if(/豆奶|豆乳/u.test(s))return 'soy';
+ return undefined;
+}
+const compactDrinkText=(s:string)=>normalizeFoodName(s).replace(/牛奶/gu,'奶');
+const DRINK_FLAVORS=['香草','榛果','焦糖','桂花','玫瑰','抹茶','可可','生酪','丝绒','海盐','开心果','伯爵','茉莉','蜜桃','葡萄','草莓','芒果','橙C','柚C'] as const;
+const drinkFlavorSet=(s:string)=>{const t=s.normalize('NFKC');return new Set(DRINK_FLAVORS.filter(f=>t.includes(f)));};
+const SPECIFIC_COFFEE=/拿铁|美式|卡布奇诺|馥芮白|摩卡|冷萃|latte|americano|cappuccino|espresso/iu;
+const DRINK_MODIFIER_SPLIT=/(?:无糖|零糖|0糖|不另外加糖|不加糖|微糖|三分糖|3分糖|少糖|半糖|五分糖|5分糖|七分糖|7分糖|全糖|正常糖|标准糖|脱脂牛奶|全脂牛奶|脱脂奶|全脂奶|脱脂|全脂|纯牛奶|纯奶|牛乳|去冰|少冰|多冰|正常冰|常温|冰|热|温|超大杯|大杯|中杯|小杯|\d+(?:\.\d+)?\s*(?:ml|毫升|g|克))/giu;
+function drinkIdentityTokens(preset:FoodPreset):string[] {
+ const raw=[preset.brand,preset.name,preset.flavor].filter((x):x is string=>!!x&&!!x.trim());
+ const fullText=raw.join(' ');
+ const hasSpecificCoffee=SPECIFIC_COFFEE.test(fullText);
+ const tokens:string[]=[];
+ for(const part of raw){
+  for(const seg of part.normalize('NFKC').toLowerCase().split(/[\s，,、。·：:()（）\[\]【】/]+/u)){
+   for(const piece of seg.replace(DRINK_MODIFIER_SPLIT,' ').split(/\s+/u)){
+    let cleaned=piece.replace(/牛奶/gu,'奶').trim();
+    if(hasSpecificCoffee&&cleaned.length>2&&cleaned.endsWith('咖啡'))cleaned=cleaned.slice(0,-2);
+    else if(hasSpecificCoffee&&cleaned==='咖啡')cleaned='';
+    if(cleaned)tokens.push(cleaned);
+   }
+  }
+ }
+ return [...new Set(tokens)];
+}
+export function matchDrinkOrderPreset(presets:FoodPreset[],orderName:string):FoodPreset|undefined {
+ const exact=matchFoodPreset(presets,orderName);
+ if(exact)return exact;
+ const orderCompact=compactDrinkText(orderName);
+ if(!orderCompact||!DRINK_CORE.test(orderName))return undefined;
+ const orderSugar=drinkSugarTag(orderName),orderMilk=drinkMilkTag(orderName),orderFlavors=drinkFlavorSet(orderName);
+ const candidates=presets.filter(p=>{
+  const combined=[p.brand??'',p.name,p.flavor??'',p.specification??'',...(p.aliases??[])].join(' ');
+  if(!DRINK_CORE.test(combined))return false;
+  if(p.aliases?.some(a=>compactDrinkText(a)===orderCompact))return true;
+  const pSugar=drinkSugarTag(combined),pMilk=drinkMilkTag(combined),pFlavors=drinkFlavorSet(combined);
+  if(pSugar&&pSugar!==orderSugar)return false;
+  if(pMilk&&pMilk!==orderMilk)return false;
+  if([...orderFlavors].some(f=>!pFlavors.has(f))||[...pFlavors].some(f=>!orderFlavors.has(f)))return false;
+  const brand=compactDrinkText(p.brand??'');
+  const coreStripped=compactDrinkText(p.name).replace(DRINK_MODIFIER_SPLIT,'').replace(/拿铁|奶茶|美式|卡布奇诺|馥芮白|摩卡|冷萃|咖啡|乌龙茶|绿茶|红茶|茉莉花茶|柠檬茶|冰红茶|果茶|无糖茶|纯茶|茶饮|酸奶|豆浆|豆奶|奶|燕麦奶|椰子水|椰汁|果汁|橙汁|苹果汁|气泡水|苏打水|矿泉水|纯净水|饮用水|柠檬水|电解质水|运动饮料|可乐|雪碧|芬达|七喜|汽水|碳酸饮料|蛋白饮/gu,'');
+  if(!brand&&coreStripped.length<2)return false;
+  const tokens=drinkIdentityTokens(p);
+  return tokens.length>0&&tokens.every(tok=>orderCompact.includes(tok));
+ });
+ return candidates.length===1?candidates[0]:undefined;
+}
 export function foodProductId(preset:FoodPreset):string {
  if(preset.productId)return preset.productId;
  const key=[preset.brand??'',preset.name,preset.flavor??'',preset.specification??''].map(normalizeFoodName).join('|');
@@ -63,7 +131,7 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
  const corrections=(options.previous??[]).filter(i=>i.userCorrected),corrected=new Map(corrections.map(i=>[ingredientIdentity(i),i]));
  const nameIdentity=(i:Ingredient)=>`${normalizeFoodName(i.name)}|${i.foodState??'unknown'}|${i.compositionGroup??''}`;
  const orderName=standaloneDrinkName(options.text??'',ingredients);
- const orderPreset=orderName?matchFoodPreset(presets,orderName):undefined;
+ const orderPreset=orderName?matchDrinkOrderPreset(presets,orderName):undefined;
  const prepared=ingredients.map(input=>{
   const sameName=corrections.filter(i=>nameIdentity(i)===nameIdentity(input)&&(!input.productId||i.productId===input.productId));
   const previous=corrected.get(ingredientIdentity(input))??(sameName.length===1?sameName[0]:undefined);
@@ -80,7 +148,18 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
   const currentLabel=label?.source==='label'&&label.provenance==='current'&&(quotedText||imageTrace);
   if(item.userCorrected&&(!!item.nutrition||item.foodId!==null)||currentLabel)return item;
   const p=(!item.productId||orderPreset&&foodProductId(orderPreset)===item.productId?orderPreset:undefined)??matchFoodPreset(presets,item.name,item.productId);
-  if(p)return applyFoodPreset(item,p);
+  if(p){
+   let nextItem=item;
+   const pb=labelBasisOf(p);
+   if(!options.manual&&pb.unit==='ml'&&!nextItem.amount&&nextItem.grams.high>0&&options.text&&new RegExp(`${nextItem.grams.low}\\s*(?:ml|毫升)`,'i').test(options.text)){
+    nextItem={...nextItem,amount:{...nextItem.grams,unit:'ml'}};
+   }
+   const applied=applyFoodPreset(nextItem,p);
+   if(!options.manual&&!ingredientScale(applied)&&isWaterBasedDrink(nextItem.name,p.name)&&applied.nutrition){
+    return {...applied,nutrition:{...applied.nutrition,densityGramsPerMl:1}};
+   }
+   return applied;
+  }
   if(item.nutrition?.provenance==='manual')item={...item,nutrition:{...item.nutrition,provenance:undefined}};
   return item;
  });

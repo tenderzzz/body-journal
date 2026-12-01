@@ -23,7 +23,7 @@ import { z } from 'zod';
 import { resolveRecordDate } from './dates';
 import { automaticMemories } from './personalization';
 import { normalizeAnalysis, DEFAULT_SPLIT, inferSession, strengthDurationMinutes, type ExerciseAlias } from '../../src/shared/exercises';
-import { foodPer100g, foodText, matchFoodPreset, normalizeFoodName,prepareMealIngredients,labelBasisOf,foodProductId,ingredientIdentity,ingredientAmount,standaloneDrinkName } from '../../src/shared/food';
+import { foodPer100g, foodText, foodCandidatePreset, isWaterBasedDrink, matchFoodPreset, matchDrinkOrderPreset, normalizeFoodName,prepareMealIngredients,labelBasisOf,foodProductId,ingredientIdentity,ingredientAmount,standaloneDrinkName } from '../../src/shared/food';
 import { mealLabel, mealSlot } from '../../src/shared/meals';
 import { DEFAULT_COACH, weeklyContext } from './coaching';
 import { EnergyStore } from './energy-store';
@@ -526,6 +526,15 @@ export class HealthStore {
       if(!p.topicKey&&old?.topicKey)p.topicKey=memoryTopic(p.text,old.topicKey);
       if(!p.food) throw new Error('常用食物需要名称、每份克数和营养数据');
       if(all.some(m=>m.id!==old?.id&&m.kind==='food'&&m.food&&foodProductId(m.food)===foodProductId(p.food!))) throw new Error('已有同名常用食物，请直接编辑那一条。');
+      if(old?.kind==='food'&&old.food&&old.food.name.length<=150&&normalizeFoodName(old.food.name)!==normalizeFoodName(p.food.name)){
+        const others=all.filter(m=>m.id!==old.id&&m.kind==='food'&&m.food&&validMemory(m)).map(m=>m.food!);
+        if(!matchFoodPreset(others,old.food.name)){
+          const existingAliases=p.food.aliases??[];
+          if(!existingAliases.some(a=>normalizeFoodName(a)===normalizeFoodName(old.food!.name))){
+            p.food={...p.food,aliases:[...existingAliases,old.food.name].slice(0,20)};
+          }
+        }
+      }
     } else if(!old){
       const text=normalizeFoodName(p.text);
       if(all.some(m=>m.active&&!m.stale&&m.kind!=='food'&&m.autoManaged!==true&&normalizeFoodName(m.text)===text)) throw new Error('已有相同内容的记忆，无需重复添加。');
@@ -558,7 +567,7 @@ export class HealthStore {
     const brand=p.brand===undefined?base?.brand:p.brand||undefined;
     const id=p.id??stableDishId(name,brand),recordIds=[...new Set(p.recordIds??base?.recordIds??[])];if(!recordIds.length)throw new Error('至少需要一条已有餐食记录作为依据。');
     const records=recordIds.map(id=>this.record(id));if(records.some(r=>r.kind!=='meal'))throw new Error('只有饮食记录可归为同款餐食。');
-    const aliases=[...new Set(p.aliases??[...(base?.aliases??[]),...(base?.name&&base.name!==name?[base.name]:[]),...records.map(r=>primaryDishName(r.text)).filter((v):v is string=>!!v)])];
+    const aliases=[...new Set([...(p.aliases??[...(base?.aliases??[]),...records.map(r=>primaryDishName(r.text)).filter((v):v is string=>!!v)]),...(base?.name&&base.name!==name?[base.name]:[])])];
     const next:DishDefinition={id,name,...(brand?{brand}:{}),aliases,recordIds,recordKeys:Object.fromEntries(records.map(r=>[r.id,dishRecordKey(r)])),active:p.active??base?.active??true};
     const checked=dishDefinitionsSchema.parse([...definitions.filter(d=>d.id!==id),next]);
     return this.transaction(()=>{this.setConfig('dishDefinitions',checked);this.refreshAutomaticMemories();return this.commonDishes().find(d=>d.id===id)??next;});
@@ -569,8 +578,76 @@ export class HealthStore {
     if(!ignored.includes(name))this.setConfig('ignoredFoodCandidates',[...ignored,name]);
     return {ignored:this.ignoredFoodCandidates()};
   }
+  migrateFoodRenameAliases(){
+    const activeFoods=this.memories().filter(m=>m.kind==='food'&&m.food&&validMemory(m));
+    if(!activeFoods.length)return 0;
+    const allPresets=activeFoods.map(m=>m.food!);
+    let updatedCount=0;
+    this.transaction(()=>{
+      for(const m of activeFoods){
+        const historyRows=this.db.prepare("SELECT doc FROM revisions WHERE entity='memory' AND id=? ORDER BY seq ASC").all(m.id);
+        if(!historyRows.length)continue;
+        const aliases=[...(m.food!.aliases??[])];
+        let changed=false;
+        for(const row of historyRows){
+          const prior=parseJSON<Memory>(row.doc);
+          const priorNames=[prior.food?.name,...(prior.food?.aliases??[])].filter((x):x is string=>!!x&&x.trim().length>0&&x.trim().length<=150);
+          for(const oldName of priorNames){
+            if(normalizeFoodName(oldName)===normalizeFoodName(m.food!.name))continue;
+            if(aliases.some(a=>normalizeFoodName(a)===normalizeFoodName(oldName)))continue;
+            if(matchFoodPreset(allPresets,oldName))continue;
+            if(aliases.length<20){aliases.push(oldName.trim());changed=true;}
+          }
+        }
+        if(changed){
+          const nextFood={...m.food!,aliases};
+          this.db.prepare('UPDATE memories SET doc=? WHERE id=?').run(JSON.stringify({...m,food:nextFood}),m.id);
+          updatedCount++;
+        }
+      }
+      const unlinked=this.foodCandidates(false).filter(c=>c.name.trim().length>0&&c.name.trim().length<=150);
+      if(unlinked.length){
+        const refreshedFoods=this.memories().filter(m=>m.kind==='food'&&m.food&&validMemory(m));
+        const refreshedPresets=refreshedFoods.map(m=>m.food!);
+        for(const c of unlinked){
+          if(matchFoodPreset(refreshedPresets,c.name))continue;
+          const cp=foodCandidatePreset(c),cb=labelBasisOf(cp),cn=normalizeFoodName(c.name);
+          const matches=refreshedFoods.filter(m=>{
+            if(m.sourceIds.length>0)return false;
+            const f=m.food!,fb=labelBasisOf(f);
+            if(fb.unit!==cb.unit||fb.quantity!==cb.quantity)return false;
+            if(f.perServing.kcal!==cp.perServing.kcal||f.perServing.protein!==cp.perServing.protein||f.perServing.carbs!==cp.perServing.carbs||f.perServing.fat!==cp.perServing.fat)return false;
+            const fn=normalizeFoodName(`${f.brand??''}${f.name}`);
+            if(isWaterBasedDrink(c.name)&&isWaterBasedDrink(`${f.brand??''} ${f.name}`))return true;
+            for(let i=0;i<=fn.length-2;i++)if(cn.includes(fn.slice(i,i+2)))return true;
+            return false;
+          });
+          if(matches.length===1){
+            const target=matches[0],aliases=[...(target.food!.aliases??[])];
+            if(aliases.length<20&&!aliases.some(a=>normalizeFoodName(a)===cn)){
+              aliases.push(c.name.trim());
+              const sourceIds=[...new Set([...target.sourceIds,...(c.recordIds??[])])].slice(0,100);
+              this.db.prepare('UPDATE memories SET doc=? WHERE id=?').run(JSON.stringify({...target,sourceIds,food:{...target.food!,aliases}}),target.id);
+              updatedCount++;
+            }
+          }
+        }
+      }
+    });
+    return updatedCount;
+  }
   // 档案中的推荐只统计独立食物；餐食配菜和烹调油不因出现在其他记录中就成为独立食品。
   foodCandidates(includeDishComponents=true):FoodCandidate[]{
+    const activeFoodMemories=this.memories().filter(m=>m.kind==='food'&&m.food&&validMemory(m));
+    const coveredRecords=new Set(activeFoodMemories.flatMap(m=>m.sourceIds));
+    const historicalNames=new Set<string>();
+    for(const m of activeFoodMemories){
+      for(const row of this.db.prepare("SELECT doc FROM revisions WHERE entity='memory' AND id=?").all(m.id)){
+        const prior=parseJSON<Memory>(row.doc);
+        if(prior.food?.name)historicalNames.add(normalizeFoodName(prior.food.name));
+        for(const a of prior.food?.aliases??[])historicalNames.add(normalizeFoodName(a));
+      }
+    }
     const presets=this.foodPresets(),ignored=new Set(this.ignoredFoodCandidates().map(normalizeFoodName));
     const records=this.records().filter(r=>!r.deleted&&r.kind==='meal');
     const wholeRecords=new Set(includeDishComponents?[]:this.commonDishes().flatMap(d=>d.recordIds));
@@ -579,13 +656,13 @@ export class HealthStore {
     const groups=new Map<string,{latest:FoodCandidate;meals:Set<string>;days:Set<string>}>();
     const zone=this.getSettings().timezone;
     for(const r of records){
-      if(wholeRecords.has(r.id))continue;
+      if(wholeRecords.has(r.id)||coveredRecords.has(r.id))continue;
       const items=r.analysis?.ingredients??[],order=standaloneDrinkName(r.text,items);
       for(const ing of items){
         const ingredientKey=normalizeFoodName(ing.name);
         if(!includeDishComponents&&(ing.excludedFromTotal||ing.role==='component'||ing.role==='added_fat'||ing.role!=='whole_dish'&&(ing.compositionGroup||dishIngredients.has(ingredientKey))))continue;
         const name=order??ing.name,key=normalizeFoodName(name);
-        if(!key||ignored.has(key)||ignored.has(ingredientKey)||matchFoodPreset(presets,name)||matchFoodPreset(presets,ing.name,ing.productId))continue;
+        if(!key||ignored.has(key)||ignored.has(ingredientKey)||historicalNames.has(key)||matchFoodPreset(presets,name)||(order?!!matchDrinkOrderPreset(presets,order):false)||matchFoodPreset(presets,ing.name,ing.productId))continue;
         const n=ing.nutrition,amount=ingredientAmount(ing);
         let basis=n?.labelBasis,values=n?.perBasis,per100g=n?.per100g,source:FoodCandidate['source']=n?.source??'estimate';
         if(!basis||!values){
@@ -608,7 +685,7 @@ export class HealthStore {
       }
     }
     return [...groups.values()].filter(g=>g.meals.size>=2)
-      .map(g=>({...g.latest,meals:g.meals.size,days:g.days.size}))
+      .map(g=>({...g.latest,meals:g.meals.size,days:g.days.size,recordIds:[...g.meals]}))
       .sort((a,b)=>b.meals-a.meals||Date.parse(b.latestAt)-Date.parse(a.latestAt)).slice(0,12);
   }
   exerciseAliases():ExerciseAlias[]{return this.getConfig<ExerciseAlias[]>('exerciseAliases')??[];}

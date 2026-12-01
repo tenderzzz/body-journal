@@ -1,17 +1,23 @@
 import {useState} from 'react';
 import type {FoodPreset,FoodUnit,Memory} from '../shared/types';
-import {foodProductId,foodText,labelBasisOf} from '../shared/food';
+import {foodProductId,foodText,labelBasisOf,normalizeFoodName} from '../shared/food';
 import {Modal} from './common';
 type Run=<T=unknown>(action:string,payload?:unknown)=>Promise<T>;
 export function FoodEditor({value,run,onClose}:{value:Partial<Memory>;run:Run;onClose:()=>void}){
  const f=value.food,b=f?labelBasisOf(f):{quantity:0,unit:'g' as const};
+ const initialCandidateName=!value.id&&f?.name?f.name.trim():'';
  const [name,setName]=useState(f?.name??''),[brand,setBrand]=useState(f?.brand??''),[flavor,setFlavor]=useState(f?.flavor??''),[spec,setSpec]=useState(f?.specification??''),[aliases,setAliases]=useState(f?.aliases?.join('，')??'');
  const [serving,setServing]=useState(b.quantity?String(b.quantity):''),[unit,setUnit]=useState<FoodUnit>(b.unit),[density,setDensity]=useState(f?.densityGramsPerMl?String(f.densityGramsPerMl):'');
  const [kcal,setKcal]=useState(f?String(f.perServing.kcal):''),[protein,setProtein]=useState(f?String(f.perServing.protein):''),[carbs,setCarbs]=useState(f?String(f.perServing.carbs):''),[fat,setFat]=useState(f?String(f.perServing.fat):''),[note,setNote]=useState(f?.note??''),[source,setSource]=useState<'label'|'estimate'>(f?.nutritionSource??'label'),[error,setError]=useState('');
  const fields=[serving,kcal,protein,carbs,fat],ready=!!name.trim()&&fields.every(v=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0)&&Number(serving)>0;
  const save=async()=>{
   if(!ready){setError('请填写名称、带单位的标签份量和四项营养数值。');return;}
-  const preset:FoodPreset={name:name.trim(),brand:brand.trim()||undefined,flavor:flavor.trim()||undefined,specification:spec.trim()||undefined,aliases:aliases.split(/[，,\n]/).map(s=>s.trim()).filter(Boolean),labelBasis:{quantity:Number(serving),unit},...(unit==='g'?{servingGrams:Number(serving)}:{}),...(density.trim()?{densityGramsPerMl:Number(density)}:{}),nutritionSource:source,perServing:{kcal:Number(kcal),protein:Number(protein),carbs:Number(carbs),fat:Number(fat)},note:note.trim()||undefined};
+  const trimmedName=name.trim();
+  const parsedAliases=aliases.split(/[，,\n]/).map(s=>s.trim()).filter(Boolean);
+  if(initialCandidateName&&initialCandidateName.length<=150&&normalizeFoodName(initialCandidateName)!==normalizeFoodName(trimmedName)&&!parsedAliases.some(a=>normalizeFoodName(a)===normalizeFoodName(initialCandidateName))){
+   parsedAliases.push(initialCandidateName);
+  }
+  const preset:FoodPreset={name:trimmedName,brand:brand.trim()||undefined,flavor:flavor.trim()||undefined,specification:spec.trim()||undefined,aliases:parsedAliases.slice(0,20),labelBasis:{quantity:Number(serving),unit},...(unit==='g'?{servingGrams:Number(serving)}:{}),...(density.trim()?{densityGramsPerMl:Number(density)}:{}),nutritionSource:source,perServing:{kcal:Number(kcal),protein:Number(protein),carbs:Number(carbs),fat:Number(fat)},note:note.trim()||undefined};
   preset.productId=f?.productId??foodProductId(preset);
   try{await run('memory:save',{id:value.id,memory:{kind:'food',text:foodText(preset),food:preset,startsAt:value.startsAt??new Date().toISOString(),expiresAt:null,sourceIds:value.sourceIds??[],sourceMessageIds:value.sourceMessageIds,active:true,confirmed:true}});onClose();}catch(e){setError(e instanceof Error?e.message:'没有保存成功，请重试。');}
  };
