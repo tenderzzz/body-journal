@@ -83,22 +83,33 @@ export function ModelSettings({ models }: { models: MobileModels }) {
         ) : (
           <>
             {p === 'gemini' && (
-              <label>
-                免费档模型
-                <select
-                  value={settings.geminiModel || 'gemini-2.5-flash'}
-                  onChange={(e) => {
-                    models.configure({ geminiModel: e.target.value });
-                    set(models.settings());
-                  }}
-                >
-                  {GEMINI_FREE_MODELS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <>
+                <label>
+                  免费档模型
+                  <select
+                    value={settings.geminiModel || 'gemini-flash-latest'}
+                    onChange={(e) => {
+                      models.configure({ geminiModel: e.target.value });
+                      set(models.settings());
+                    }}
+                  >
+                    {(settings.geminiModels?.length
+                      ? [...new Set([settings.geminiModel, ...settings.geminiModels].filter(Boolean))]
+                      : [...new Set([settings.geminiModel, ...GEMINI_FREE_MODELS.map((x) => x.id)].filter(Boolean))]
+                    ).map((id) => {
+                      const preset = GEMINI_FREE_MODELS.find((x) => x.id === id);
+                      return (
+                        <option key={id} value={id}>
+                          {preset ? preset.label : id}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                {connected.gemini && (
+                  <button onClick={() => action(() => models.geminiModels().then(() => {}))}>刷新模型</button>
+                )}
+              </>
             )}
             <label>
               本机 API 密钥

@@ -1,9 +1,10 @@
 export type RecordKind = 'meal' | 'training' | 'body' | 'note';
 export type Provider = 'chatgpt' | 'deepseek' | 'gemini';
 export const GEMINI_FREE_MODELS = [
-  { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash（推荐，图文均衡）' },
-  { id: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite（轻量，免费余量更多）' },
-  { id: 'gemini-2.0-flash', label: 'gemini-2.0-flash（备用兼容）' },
+  { id: 'gemini-flash-latest', label: 'gemini-flash-latest（推荐，自动跟随最新免费 Flash）' },
+  { id: 'gemini-flash-lite-latest', label: 'gemini-flash-lite-latest（轻量高速，免费余量最宽裕）' },
+  { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash' },
+  { id: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite' },
 ] as const;
 export type Range = { low: number; high: number };
 export type Macro = { kcal: Range; protein: Range; carbs: Range; fat: Range };
@@ -42,7 +43,7 @@ export type ContextReceipt = {dayPolicy?:{version:string;timezone:string;journal
 export type Message = { modelRun?:ModelRun; contextReceipt?:ContextReceipt; memoryWarnings?:string[]; memoryDependency?:{id:string;revision:number;text:string;kind:Memory['kind'];versionStartsAt?:string;startsAt:string;expiresAt:string|null}[]; id: string; role: 'user' | 'assistant'; text: string; createdAt: string; status: 'complete' | 'failed' | 'streaming'; sources: { id: string; revision: number }[]; provider: string; stale: boolean; error?: string;memoryReceipt?:{changed:{id:string;before:Memory|null;after:Memory}[];beforeGoals?:Settings['goals'];afterGoals?:Settings['goals'];undone?:boolean};trainingDraft?:string;energyDependency?:{from:string;to:string;hash:string};goalProposalId?:string };
 export type Food = { id: number; description: string; zh?: string; kcal: number | null; protein: number | null; carbs: number | null; fat: number | null; source: string };
 export type Settings = { provider: Provider; chatgptModel: string; geminiModel: string; deepseekModel: string; deepseekBudget: number; deepseekUnlimited?:boolean; deepseekInputPrice: number; deepseekOutputPrice: number; inbox: string; goals: { goal: string; kcal: number | null; protein: number | null; training: string }; timezone: string };
-export type Connection = { connected: boolean; sharing: boolean; email?: string; name?: string; hasDeepSeek: boolean; hasGemini: boolean; models: string[]; error?: string };
+export type Connection = { connected: boolean; sharing: boolean; email?: string; name?: string; hasDeepSeek: boolean; hasGemini: boolean; models: string[]; geminiModels?: string[]; error?: string };
 export type TodaySummary={
   date:string;timezone:string;rest:boolean;completed:{id:string;part:TrainingPart|'cardio'}|null;
   next:TrainingPart|null;uncertainTrainingId:string|null;

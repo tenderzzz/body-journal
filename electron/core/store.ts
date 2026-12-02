@@ -72,7 +72,7 @@ export class HealthStore {
       CREATE TABLE IF NOT EXISTS usage(id TEXT PRIMARY KEY,month TEXT NOT NULL,provider TEXT NOT NULL,input INTEGER NOT NULL,output INTEGER NOT NULL,cost REAL NOT NULL,state TEXT NOT NULL,at TEXT NOT NULL);
       `);
     if(!this.db.prepare('SELECT value FROM config WHERE key=?').get('settings')) {
-      this.setSettings({provider:'chatgpt',chatgptModel:'',geminiModel:'gemini-2.5-flash',deepseekModel:'deepseek-flash',deepseekBudget:0,deepseekInputPrice:0.3,deepseekOutputPrice:1.2,inbox:defaultInbox,timezone:'Asia/Shanghai',goals:{goal:'',kcal:null,protein:null,training:''}});
+      this.setSettings({provider:'chatgpt',chatgptModel:'',geminiModel:'gemini-flash-latest',deepseekModel:'deepseek-flash',deepseekBudget:0,deepseekInputPrice:0.3,deepseekOutputPrice:1.2,inbox:defaultInbox,timezone:'Asia/Shanghai',goals:{goal:'',kcal:null,protein:null,training:''}});
     }
     // A crashed request is never presented as a completed answer or forgotten spend.
     this.db.prepare("UPDATE usage SET state='uncertain' WHERE state='reserved'").run();
@@ -160,7 +160,7 @@ export class HealthStore {
     if(corrections.length)this.backup(path.join(this.root,'backups',`before-energy-parsing-${Date.now()}.bodyjournal`));
     this.transaction(()=>{for(const {r,analysis} of corrections)this.commitRevision(r,{...r,analysis});this.setConfig('energyParsingV1',true);});return corrections.length;
   }
-  getSettings():Settings { const raw=parseJSON<Omit<Settings,'geminiModel'>&{geminiModel?:string}>(this.db.prepare('SELECT value FROM config WHERE key=?').get('settings')!.value); return {...raw,geminiModel:raw.geminiModel||'gemini-2.5-flash'}; }
+  getSettings():Settings { const raw=parseJSON<Omit<Settings,'geminiModel'>&{geminiModel?:string}>(this.db.prepare('SELECT value FROM config WHERE key=?').get('settings')!.value); return {...raw,geminiModel:raw.geminiModel||'gemini-flash-latest'}; }
   setSettings(value:unknown) { const s=settingsSchema.parse(value),old=this.getConfig<Settings>('settings'); this.db.prepare('INSERT INTO config VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('settings',JSON.stringify(s));if(this.energy&&!this.energy.mirroring&&(!old||old.goals.kcal!==s.goals.kcal||old.goals.protein!==s.goals.protein))this.energy.rememberManualTarget(s.goals.kcal,s.goals.protein);if(this.energy&&old?.timezone!==s.timezone)this.energy.invalidate(); return s; }
   getConfig<T>(key:string):T|undefined { const row=this.db.prepare('SELECT value FROM config WHERE key=?').get(key); return row?parseJSON<T>(row.value):undefined; }
   setConfig(key:string,value:unknown) { this.db.prepare('INSERT INTO config VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,JSON.stringify(value)); }

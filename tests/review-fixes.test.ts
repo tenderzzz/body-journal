@@ -9,7 +9,7 @@ import { dishNameSimilarity } from '../src/shared/dishes';
 import { computeStats, validMemory } from '../src/shared/stats';
 import { HealthStore } from '../electron/core/store';
 import { FoodCatalog } from '../electron/core/nutrition';
-import { readDeepSeek, readOpenAI, readGemini, buildGeminiBody } from '../electron/ai/transport';
+import { readDeepSeek, readOpenAI, readGemini, buildGeminiBody, parseGeminiModelsResponse } from '../electron/ai/transport';
 import { PhoneJournalModel, type JournalBridge } from '../src/mobile/journal';
 import { PhoneAnalysis, healthRecord } from '../src/mobile/analysis';
 import { PhoneAnalysisQueue } from '../src/mobile/analysis-queue';
@@ -853,10 +853,10 @@ test('renaming a saved common drink or food keeps linkage and stops re-recommend
 
 test('Gemini free-tier SSE skips thought parts, surfaces region/key/quota errors, and survives backup restore', async (t) => {
   const body = buildGeminiBody('系统指令', '分析这餐', ['data:image/png;base64,iVBORw0KGgo=']);
-  assert.equal(body.system_instruction?.parts[0].text, '系统指令');
+  assert.equal(body.systemInstruction?.parts[0].text, '系统指令');
   assert.equal(body.contents[0].parts.length, 2);
   assert.deepEqual(body.contents[0].parts[1], {
-    inline_data: { mime_type: 'image/png', data: 'iVBORw0KGgo=' },
+    inlineData: { mimeType: 'image/png', data: 'iVBORw0KGgo=' },
   });
 
   const ssePayload =
@@ -892,10 +892,33 @@ test('Gemini free-tier SSE skips thought parts, surfaces region/key/quota errors
   assert.equal(deltas.length, 2);
 
   const hkBlocked = new Response(
-    JSON.stringify({ error: { status: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' } }),
+    'data: ' + JSON.stringify({ error: { status: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' } }) + '\n\n',
     { status: 400 },
   );
   await assert.rejects(() => readGemini(hkBlocked, () => {}), /地区不受 Gemini API 支持/);
+
+  const zeroQuotaModel = new Response(
+    'data: ' + JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for metric: limit: 0' } }) + '\n\n',
+    { status: 429 },
+  );
+  await assert.rejects(() => readGemini(zeroQuotaModel, () => {}), /limit: 0/);
+
+  const modelsResp = new Response(
+    JSON.stringify({
+      models: [
+        { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+        { name: 'models/gemini-3-pro', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-3-flash', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-flash-latest', supportedGenerationMethods: ['generateContent'] },
+      ],
+    }),
+    { status: 200 },
+  );
+  const discovered = await parseGeminiModelsResponse(modelsResp);
+  assert.equal(discovered[0], 'gemini-flash-latest');
+  assert.ok(discovered.includes('gemini-3-flash'));
+  assert.ok(!discovered.includes('text-embedding-004'));
 
   const badKey = new Response(
     JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'API key not valid. Please pass a valid API key.' } }),

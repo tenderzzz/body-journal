@@ -27,7 +27,8 @@ final class MobileModel: NSObject, SFSafariViewControllerDelegate, URLSessionTas
     "token": "https://auth.openai.com/api/accounts/oauth/token",
     "models": "https://api.openai.com/v1/models",
     "responses": "https://api.openai.com/v1/responses",
-    "deepseek": "https://api.deepseek.com/chat/completions"
+    "deepseek": "https://api.deepseek.com/chat/completions",
+    "geminiModels": "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
   ]
   func urlSession(_ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -107,9 +108,9 @@ final class MobileModel: NSObject, SFSafariViewControllerDelegate, URLSessionTas
           url = target
         }
         var req = URLRequest(url: url)
-        if let auth = call.getString("bearer"), ["models", "responses", "deepseek", "gemini"].contains(route) {
+        if let auth = call.getString("bearer"), ["models", "responses", "deepseek", "gemini", "geminiModels"].contains(route) {
           guard !auth.contains("\n"), !auth.contains("\r") else { throw JournalFailure("凭据格式错误。") }
-          if route == "gemini" {
+          if route == "gemini" || route == "geminiModels" {
             req.setValue(auth, forHTTPHeaderField: "x-goog-api-key")
           } else {
             req.setValue("Bearer " + auth, forHTTPHeaderField: "Authorization")

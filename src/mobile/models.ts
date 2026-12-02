@@ -1,5 +1,5 @@
 import { newDeviceUUID } from '../shared/device-sync';
-import { readOpenAI, readDeepSeek, readGemini, buildGeminiBody, providerError } from '../../electron/ai/transport';
+import { readOpenAI, readDeepSeek, readGemini, buildGeminiBody, parseGeminiModelsResponse, providerError } from '../../electron/ai/transport';
 import type { Provider } from '../shared/types';
 import type { PhoneJournalModel } from './journal';
 
@@ -31,6 +31,7 @@ type Preference = {
   model: string;
   geminiModel: string;
   models: string[];
+  geminiModels: string[];
   usage: Partial<Record<Provider, { calls: number; input: number; output: number }>>;
   tests: Partial<Record<Provider, string>>;
 };
@@ -41,8 +42,9 @@ export class MobileModels {
     return {
       provider: 'chatgpt',
       model: '',
-      geminiModel: 'gemini-2.5-flash',
+      geminiModel: 'gemini-flash-latest',
       models: [],
+      geminiModels: [],
       usage: {},
       tests: {},
       ...JSON.parse(localStorage.getItem(settingsKey) || '{}'),
@@ -71,6 +73,9 @@ export class MobileModels {
   }
   async key(value: string, provider: 'deepseek' | 'gemini' = 'deepseek') {
     await this.write(provider, value.trim());
+    if (provider === 'gemini' && value.trim()) {
+      await this.geminiModels().catch(() => {});
+    }
   }
   async disconnect() {
     await this.write('registration', '');
@@ -250,11 +255,21 @@ export class MobileModels {
     const prior = this.settings().model;
     this.configure({ models, model: models.includes(prior) ? prior : models[0] });
   }
+  async geminiModels() {
+    const bearer = await this.read('gemini');
+    if (!bearer) throw Error('请先在手机分析设置填写自己的 Gemini API 密钥。');
+    const r = await this.request('geminiModels', undefined, bearer);
+    const list = await parseGeminiModelsResponse(r);
+    if (!list.length) throw Error('此密钥下暂时没有可用模型。');
+    const prior = this.settings().geminiModel;
+    this.configure({ geminiModels: list, geminiModel: list.includes(prior) ? prior : list[0] });
+    return list;
+  }
   async infer(instructions: string, text: string, images: string[]) {
     const { provider, model: selected, geminiModel } = this.settings(),
       open = provider === 'chatgpt',
       isGemini = provider === 'gemini';
-    const model = open ? selected : isGemini ? geminiModel || 'gemini-2.5-flash' : 'deepseek-flash';
+    const model = open ? selected : isGemini ? geminiModel || 'gemini-flash-latest' : 'deepseek-flash';
     if (!model) throw Error('请先在「同步 → 手机分析」选择账号可用的模型。');
     const bearer = open ? await this.access() : await this.read(isGemini ? 'gemini' : 'deepseek');
     if (!bearer)
@@ -298,12 +313,33 @@ export class MobileModels {
             stream: true,
             stream_options: { include_usage: true },
           };
-    const r = await this.request(
+    let activeModel = model;
+    let r = await this.request(
       open ? 'responses' : isGemini ? 'gemini' : 'deepseek',
       JSON.stringify(body),
       bearer,
-      isGemini ? model : undefined,
+      isGemini ? activeModel : undefined,
     );
+    if (isGemini && !r.ok && (r.status === 404 || r.status === 429)) {
+      const firstErr = await r.clone().text().catch(() => '');
+      if (r.status === 404 || /limit:\s*0\b/i.test(firstErr)) {
+        const discovered = await this.geminiModels().catch(() => [] as string[]);
+        for (const candidate of discovered.filter((m) => m !== activeModel && /flash/i.test(m)).slice(0, 3)) {
+          const retry = await this.request('gemini', JSON.stringify(body), bearer, candidate);
+          if (retry.ok) {
+            r = retry;
+            activeModel = candidate;
+            this.configure({ geminiModel: candidate });
+            break;
+          }
+          const retryErr = await retry.clone().text().catch(() => '');
+          if (retry.status !== 404 && !/limit:\s*0\b/i.test(retryErr)) {
+            r = retry;
+            break;
+          }
+        }
+      }
+    }
     const result = await (open ? readOpenAI : isGemini ? readGemini : readDeepSeek)(r, () => {});
     const usage = this.settings().usage,
       prior = usage[provider] ?? { calls: 0, input: 0, output: 0 };

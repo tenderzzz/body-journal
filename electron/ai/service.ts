@@ -16,11 +16,11 @@ import { mealSlot } from '../../src/shared/meals';
 import type { Message, Provider, BatchAnalysisResult, HealthRecord, AnalysisQueueReceipt } from '../../src/shared/types';
 import { HealthStore } from '../core/store';
 import { ChatGPTAuth, RESOURCE, type SecretStorage } from './auth';
-import { readOpenAI, readDeepSeek, readGemini, buildGeminiBody, parseModelJSON } from './transport';
+import { readOpenAI, readDeepSeek, readGemini, buildGeminiBody, parseGeminiModelsResponse, parseModelJSON } from './transport';
 import {defaultNetworkFetch,networkError,type NetworkFetch} from './network';
 
 // A shared service failure must not create further charged attempts across the queue.
-function isBatchServiceFailure(error:Error){return /额度|预算|网络|代理|地区不受.*支持|密钥无效|无法访问此 Gemini 模型|安全连接|响应流|回答被中断|请求已取消|请求.{0,8}超时|模型请求没有完成|模型响应超时|模型没有返回完整用量|未获得模型使用权限|授权|(?:模型|账号).{0,8}(?:连接|权限|不可用)|请先.{0,16}(?:登录|连接|设置|保存)/.test(error.message);}
+function isBatchServiceFailure(error:Error){return /额度|预算|网络|代理|地区不受.*支持|密钥无效|无法访问此 Gemini 模型|未开放免绑卡免费额度|模型已更新或不可用|安全连接|响应流|回答被中断|请求已取消|请求.{0,8}超时|模型请求没有完成|模型响应超时|模型没有返回完整用量|未获得模型使用权限|授权|(?:模型|账号).{0,8}(?:连接|权限|不可用)|请先.{0,16}(?:登录|连接|设置|保存)/.test(error.message);}
 type QueuedAnalysis={id:string;revision:number;pendingOnly:boolean};
 type AnalysisSession={queue:QueuedAnalysis[];current?:QueuedAnalysis;index:number;running:boolean;result:BatchAnalysisResult;completion:Promise<BatchAnalysisResult>;resolve:(result:BatchAnalysisResult)=>void};
 const emptyAnalysisResult=():BatchAnalysisResult=>({total:0,completed:0,failed:0,skipped:0,cancelled:false,remaining:[],items:[]});
@@ -31,6 +31,19 @@ export class AssistantService {
   private taskSettings?:ReturnType<HealthStore['getSettings']>;
   private taskId?:string;
   private analysisSession?:AnalysisSession;
+  private cachedGeminiModels:string[]=[];
+  geminiModels(){return this.cachedGeminiModels;}
+  async listGeminiModels():Promise<string[]>{
+    const saved=await this.secrets.read();const token=String(saved.geminiKey??'');
+    if(!token)throw new Error('请先在设置中保存 Gemini API 密钥。');
+    try{
+      const r=await this.networkFetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',{headers:{'x-goog-api-key':token},signal:AbortSignal.timeout(20000)});
+      const models=await parseGeminiModelsResponse(r);
+      if(!models.length)throw new Error('此密钥下暂未找到可用的 Gemini 生成模型。');
+      this.cachedGeminiModels=models;
+      return models;
+    }catch(e){throw networkError(e,'Gemini 模型目录');}
+  }
   private settings(){return this.taskSettings??this.store.getSettings();}
   private modelRun(){
     const settings=this.settings();
@@ -58,12 +71,38 @@ export class AssistantService {
       // Peak, uncached rates are conservative; images reserve 20k tokens each.
       const estimate=provider==='deepseek'?((Buffer.byteLength(text+instructions)*1.1+images.length*20000+1000)*settings.deepseekInputPrice+6144*settings.deepseekOutputPrice)/1e6:0;
       usageId=this.store.reserveUsage(provider,estimate);
-      const response=provider==='chatgpt'
-        ?await this.networkFetch(`${RESOURCE}/responses`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({model:settings.chatgptModel,instructions,input:[{role:'user',content:[{type:'input_text',text},...images.map(image_url=>({type:'input_image',image_url}))]}],store:false,stream:true}),signal})
-        :provider==='gemini'
-          ?await this.networkFetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.geminiModel)}:streamGenerateContent?alt=sse`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':token},body:JSON.stringify(buildGeminiBody(instructions,text,images)),signal})
+      let result;
+      if(provider==='gemini'){
+        const geminiPayload=JSON.stringify(buildGeminiBody(instructions,text,images));
+        const callGemini=(m:string)=>this.networkFetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:streamGenerateContent?alt=sse`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':token},body:geminiPayload,signal});
+        let activeModel=settings.geminiModel;
+        let response=await callGemini(activeModel);
+        if(!response.ok&&(response.status===404||response.status===429)){
+          const firstErrText=await response.clone().text().catch(()=>'');
+          if(response.status===404||/limit:\s*0\b/i.test(firstErrText)){
+            const discovered=await this.listGeminiModels().catch(()=>[] as string[]);
+            const candidates=discovered.filter(m=>m!==activeModel&&/flash/i.test(m));
+            for(const candidate of candidates.slice(0,3)){
+              const retryResp=await callGemini(candidate);
+              if(retryResp.ok){
+                response=retryResp;activeModel=candidate;
+                if(this.taskSettings)this.taskSettings.geminiModel=candidate;
+                this.store.setSettings({...this.store.getSettings(),geminiModel:candidate});
+                this.emit({type:'changed',scopes:['overview','profile']});
+                break;
+              }
+              const retryText=await retryResp.clone().text().catch(()=>'');
+              if(retryResp.status!==404&&!/limit:\s*0\b/i.test(retryText)){response=retryResp;break;}
+            }
+          }
+        }
+        result=await readGemini(response,onDelta);
+      }else{
+        const response=provider==='chatgpt'
+          ?await this.networkFetch(`${RESOURCE}/responses`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({model:settings.chatgptModel,instructions,input:[{role:'user',content:[{type:'input_text',text},...images.map(image_url=>({type:'input_image',image_url}))]}],store:false,stream:true}),signal})
           :await this.networkFetch('https://api.deepseek.com/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({model:settings.deepseekModel,messages:[{role:'system',content:instructions},{role:'user',content:[{type:'text',text},...images.map(url=>({type:'image_url',image_url:{url}}))]}],thinking:{type:'disabled'},max_tokens:6144,stream:true,stream_options:{include_usage:true}}),signal});
-      const result=await(provider==='chatgpt'?readOpenAI(response,onDelta):provider==='gemini'?readGemini(response,onDelta):readDeepSeek(response,onDelta));
+        result=await(provider==='chatgpt'?readOpenAI(response,onDelta):readDeepSeek(response,onDelta));
+      }
       const cost=provider==='deepseek'?(result.input*settings.deepseekInputPrice+result.output*settings.deepseekOutputPrice)/1e6:0;
       this.store.finishUsage(usageId,result.input,result.output,cost);return result;
     }catch(e){if(usageId)this.store.failUsage(usageId);if(signal.aborted)throw new Error((controller.signal.aborted?'分析已由你取消。':'模型响应超时。')+(usageId?'原始输入和上次结果已保留；未确认的调用费用暂按预留额度计算。':'尚未发送模型请求，原始输入已保留。'));throw networkError(e,provider==='chatgpt'?'ChatGPT 服务':provider==='gemini'?'Gemini 服务':'DeepSeek 服务');}finally{this.active=undefined;}

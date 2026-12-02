@@ -45,31 +45,69 @@ export function buildGeminiBody(instructions:string,text:string,images:string[])
   const imageParts=images.map(img=>{
     const m=img.match(/^data:([^;,]+);base64,(.+)$/s);
     if(!m)throw new Error('图片格式暂不支持，请使用 PNG 或 JPEG。');
-    return {inline_data:{mime_type:m[1],data:m[2].replace(/\s+/g,'')}};
+    return {inlineData:{mimeType:m[1],data:m[2].replace(/\s+/g,'')}};
   });
   return {
-    ...(instructions.trim()?{system_instruction:{parts:[{text:instructions}]}}:{}),
+    ...(instructions.trim()?{systemInstruction:{parts:[{text:instructions}]}}:{}),
     contents:[{role:'user',parts:[{text},...imageParts]}],
     generationConfig:{maxOutputTokens:8192},
   };
 }
+function parseGeminiErrorPayload(rawText:string):{status:string;message:string}{
+  const trimmed=rawText.trim();
+  const candidates=[trimmed,...trimmed.split(/\r?\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trim())];
+  for(const chunk of candidates){
+    if(!chunk||chunk==='[DONE]')continue;
+    try{
+      const parsed=JSON.parse(chunk) as unknown;
+      const errObj=(Array.isArray(parsed)?parsed[0]?.error:(parsed as {error?:{status?:string;message?:string}})?.error)??{};
+      if(errObj.status||errObj.message)return {status:String(errObj.status??''),message:String(errObj.message??'')};
+    }catch{}
+  }
+  return {status:'',message:trimmed.slice(0,200)};
+}
+export async function parseGeminiModelsResponse(response:Response):Promise<string[]>{
+  if(!response.ok){
+    const {status,message}=parseGeminiErrorPayload(await response.text().catch(()=>''));
+    if(/location is not supported|FAILED_PRECONDITION/i.test(`${status} ${message}`))
+      throw new Error('当前网络节点所在地区不受 Gemini API 支持（如香港节点），请切换到美国、日本或新加坡等支持地区的节点后重试。');
+    if(response.status===400||response.status===401||/API_KEY_INVALID|UNAUTHENTICATED|API key not valid/i.test(`${status} ${message}`))
+      throw new Error('Gemini API 密钥无效或已失效，请在设置中核对后重新保存。');
+    throw new Error(`无法获取 Gemini 可用模型（${response.status}${status?' '+status:''}）。`);
+  }
+  const body=await response.json() as {models?:{name?:string;supportedGenerationMethods?:string[]}[]};
+  const list=(body.models??[])
+    .filter(m=>Array.isArray(m.supportedGenerationMethods)&&m.supportedGenerationMethods.includes('generateContent')&&typeof m.name==='string')
+    .map(m=>m.name!.replace(/^models\//,''))
+    .filter(id=>/^gemini-/i.test(id)&&!/embedding|imagen|veo|tts|audio|robotics|aqa|computer-use|learnlm|live| transcribe/i.test(id));
+  const rank=(id:string)=>{
+    const lower=id.toLowerCase();
+    if(lower==='gemini-flash-latest')return 0;
+    if(lower==='gemini-flash-lite-latest')return 1;
+    if(/flash-lite/.test(lower)&&!/preview|exp/.test(lower))return 2;
+    if(/flash/.test(lower)&&!/preview|exp/.test(lower))return 3;
+    if(/flash/.test(lower))return 4;
+    return 5;
+  };
+  return [...new Set(list)].sort((a,b)=>rank(a)-rank(b)||b.localeCompare(a));
+}
 export async function readGemini(response:Response,onDelta:(text:string)=>void):Promise<InferenceResult> {
   if(!response.ok){
-    let statusCode='',msg='';
-    try{
-      const raw=await response.json() as unknown;
-      const errObj=(Array.isArray(raw)?raw[0]?.error:(raw as {error?:{status?:string;message?:string}})?.error)??{};
-      statusCode=String(errObj.status??'');
-      msg=String(errObj.message??'');
-    }catch{}
+    const {status:statusCode,message:msg}=parseGeminiErrorPayload(await response.text().catch(()=>''));
     if(/location is not supported|FAILED_PRECONDITION/i.test(`${statusCode} ${msg}`))
       throw new Error('当前网络节点所在地区不受 Gemini API 支持（如香港节点），请切换到美国、日本或新加坡等支持地区的节点后重试。');
     if(response.status===401||/API_KEY_INVALID|UNAUTHENTICATED|API key not valid/i.test(`${statusCode} ${msg}`))
       throw new Error('Gemini API 密钥无效或已失效，请在设置中核对后重新保存。');
-    if(response.status===429||/RESOURCE_EXHAUSTED/i.test(statusCode))
+    if(response.status===404||/NOT_FOUND|not found for API version/i.test(`${statusCode} ${msg}`))
+      throw new Error('当前所选 Gemini 模型已更新或不可用（404），请在设置中点击「刷新模型」选择最新 Flash 模型。');
+    if(response.status===429||/RESOURCE_EXHAUSTED/i.test(statusCode)){
+      if(/limit:\s*0\b/i.test(msg))
+        throw new Error('当前所选 Gemini 模型未开放免绑卡免费额度（limit: 0），请在设置中切换其他 Flash / Flash-Lite 模型后重试。');
       throw providerError('429:RESOURCE_EXHAUSTED');
+    }
     if(response.status===403||/PERMISSION_DENIED/i.test(statusCode))
-      throw new Error('当前账号或网络暂无法访问此 Gemini 模型（403），请检查密钥权限、所选模型或代理节点后重试。');
+      throw new Error(`当前账号或网络暂无法访问此 Gemini 模型（403${msg?'：'+msg.slice(0,120):''}），请检查密钥权限、所选模型或代理节点。`);
+    if(msg)throw new Error(`Gemini 请求未完成（${response.status}${statusCode?' '+statusCode:''}）：${msg.slice(0,160)}`);
     throw providerError(`${response.status}:${statusCode}`);
   }
   if(!response.body)throw new Error('模型未返回响应流');
