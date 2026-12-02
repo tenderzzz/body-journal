@@ -1,6 +1,6 @@
 import type { Analysis, HealthRecord, ModelRun, FoodPreset, ExerciseRules, Macro } from '../../src/shared/types';
 import { normalizeAnalysis, type ExerciseAlias } from '../../src/shared/exercises';
-import { prepareMealIngredients, ingredientIdentity, ingredientScale, ingredientAmount, isWaterBasedDrink } from '../../src/shared/food';
+import { prepareMealIngredients, ingredientIdentity, ingredientScale, ingredientAmount, isWaterBasedDrink, defaultDrinkServingMl } from '../../src/shared/food';
 import { mealLabel, mealSlot } from '../../src/shared/meals';
 import { analysisSchema } from './validation';
 import { localAnalysisSchema } from '../../src/shared/record-detail';
@@ -178,7 +178,7 @@ export function finishRecordAnalysis(
     if (engine !== 'local' && a.ingredients) {
       const allMlInText = [...old.text.matchAll(/(\d+(?:\.\d+)?)\s*(?:ml|毫升)/gi)];
       const drinkCount = a.ingredients.filter((x) =>
-        isWaterBasedDrink(x.name, `${x.catalogQuery ?? ''} ${x.nutrition?.basis ?? ''}`),
+        isWaterBasedDrink(x.name, x.catalogQuery ?? ''),
       ).length;
       const isZeroMacro = (m?: Macro) =>
         !!m &&
@@ -208,7 +208,7 @@ export function finishRecordAnalysis(
           const n = item.nutrition;
           const isDrink = isWaterBasedDrink(
             item.name,
-            `${item.catalogQuery ?? ''} ${fullCat?.description ?? ''} ${n?.basis ?? ''}`,
+            `${item.catalogQuery ?? ''} ${fullCat?.description ?? ''}`,
           );
           const anyMacro = n?.perBasis ?? n?.per100g ?? catMacro;
           const isZero = isZeroMacro(anyMacro);
@@ -223,6 +223,21 @@ export function finishRecordAnalysis(
             : allMlInText.length === 1 && drinkCount === 1
               ? Number(allMlInText[0][1])
               : 0;
+          if ((amt.unit === 'ml' || amt.unit === 'g') && n?.labelBasis?.unit === 'serving' && n.perBasis && isDrink) {
+            const perServingMl = defaultDrinkServingMl(`${item.name} ${n.basis ?? ''}`);
+            const totalMl = Math.round(perServingMl * n.labelBasis.quantity * 100) / 100;
+            return {
+              ...item,
+              foodId: null,
+              nutrition: {
+                ...n,
+                source: 'estimate' as const,
+                basis: `${n.basis ?? '饮品估算'}（按每份约${perServingMl}ml换算）`,
+                labelBasis: { quantity: totalMl, unit: 'ml' as const },
+                ...(amt.unit === 'g' ? { densityGramsPerMl: 1 } : {}),
+              },
+            };
+          }
           if (amt.unit === 'ml') {
             const massMacro =
               !n?.perBasis && n?.per100g

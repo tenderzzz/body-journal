@@ -595,6 +595,66 @@ test('water-based drinks in ml meals aggregate cleanly across model unit shapes 
   assert.deepEqual(res4.analysis!.unmatched, []);
   assert.deepEqual(res4.analysis!.ingredients![1].amount, { low: 330, high: 330, unit: 'ml' });
 
+  // Shape 5 (exact real-world preset conflict): saved preset has labelBasis { quantity: 1, unit: 'serving' } (2.5 kcal) while meal specifies 330ml
+  store.saveMemory({
+    kind: 'food',
+    text: '无糖可乐：每份 1份（能量 2.5 kcal，蛋白质 0 g，碳水 0.5 g，脂肪 0 g）',
+    food: {
+      name: '无糖可乐',
+      labelBasis: { quantity: 1, unit: 'serving' },
+      nutritionSource: 'estimate',
+      perServing: { kcal: 2.5, protein: 0, carbs: 0.5, fat: 0 },
+    },
+    startsAt: '2026-11-28T12:00:00+08:00',
+    expiresAt: null,
+    sourceIds: [],
+    active: true,
+    confirmed: true,
+  });
+  const m5 = store.importEnvelope({
+    version: 1,
+    id: 'meal-cola-serving-preset-vs-ml',
+    kind: 'meal',
+    text: mealText,
+    occurredAt: '2026-11-30T19:55:00+08:00',
+    timezone: 'Asia/Shanghai',
+  }).record;
+  const res5 = store.applyAnalysis(
+    m5.id,
+    {
+      summary: '牛约堡套餐与无糖可乐',
+      questions: [],
+      assumptions: [],
+      ingredients: [
+        ...baseItems,
+        {
+          name: '无糖可乐',
+          foodId: null,
+          grams: { low: 0, high: 0 },
+          amount: { low: 330, high: 330, unit: 'ml' },
+          assumption: '330ml罐装',
+          nutrition: {
+            source: 'label',
+            basis: '个人常用食物：无糖可乐（不含糖浆）',
+            labelBasis: { quantity: 1, unit: 'serving' },
+            perBasis: {
+              kcal: { low: 2.5, high: 2.5 },
+              protein: { low: 0, high: 0 },
+              carbs: { low: 0.5, high: 0.5 },
+              fat: { low: 0, high: 0 },
+            },
+          },
+        },
+      ],
+    },
+    'chatgpt',
+    m5.revision,
+  );
+  assert.equal(res5.status, 'ready');
+  assert.deepEqual(res5.analysis!.unmatched, []);
+  assert.deepEqual(res5.analysis!.ingredients![1].amount, { low: 330, high: 330, unit: 'ml' });
+  assert.deepEqual(res5.analysis!.macros!.kcal, { low: 380.5, high: 530.5 });
+
   // Non-water seasoning liquid without density MUST still fail unit check
   const mSauce = store.importEnvelope({
     version: 1,

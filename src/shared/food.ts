@@ -17,6 +17,16 @@ export function isWaterBasedDrink(name:string,extra=''):boolean {
  if(/食用油|橄榄油|菜籽油|大豆油|花生油|香油|黄油|牛油|猪油|辣椒油|酱油|蚝油|沙拉酱|蛋黄酱|花生酱|芝麻酱|果酱|酱汁|调味液|调味汁|料汁|蜂蜜|糖浆|炼乳|淡奶油|稀奶油|奶油|芝士|\boil\b|\bsauce\b|\bsyrup\b|\bhoney\b|\bcream\b/iu.test(text))return false;
  return DRINK_CORE.test(text);
 }
+export function defaultDrinkServingMl(text:string):number {
+ const explicit=text.match(/(\d+(?:\.\d+)?)\s*(?:ml|毫升)/i);
+ if(explicit){
+  const v=Number(explicit[1]);
+  if(Number.isFinite(v)&&v>=20&&v<=2000)return v;
+ }
+ if(/可乐|雪碧|芬达|七喜|汽水|碳酸饮料|苏打水|气泡水|cola|soda|sparkling/iu.test(text))return 330;
+ if(/拿铁|美式|卡布奇诺|馥芮白|摩卡|冷萃|咖啡|奶茶|乌龙茶|绿茶|红茶|茉莉花茶|柠檬茶|冰红茶|果茶|无糖茶|纯茶|茶饮|coffee|latte|americano|cappuccino|espresso/iu.test(text))return 360;
+ return 250;
+}
 function drinkSugarTag(s:string):string|undefined {
  if(/无糖|零糖|0糖|不另外加糖|不加糖|zero|diet/iu.test(s))return 'zero';
  if(/微糖|三分糖|3分糖/u.test(s))return 'light';
@@ -151,12 +161,31 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
   if(p){
    let nextItem=item;
    const pb=labelBasisOf(p);
-   if(!options.manual&&pb.unit==='ml'&&!nextItem.amount&&nextItem.grams.high>0&&options.text&&new RegExp(`${nextItem.grams.low}\\s*(?:ml|毫升)`,'i').test(options.text)){
+   if(!options.manual&&(pb.unit==='ml'||pb.unit==='serving')&&!nextItem.amount&&nextItem.grams.high>0&&options.text&&new RegExp(`${nextItem.grams.low}\\s*(?:ml|毫升)`,'i').test(options.text)){
     nextItem={...nextItem,amount:{...nextItem.grams,unit:'ml'}};
    }
    const applied=applyFoodPreset(nextItem,p);
-   if(!options.manual&&!ingredientScale(applied)&&isWaterBasedDrink(nextItem.name,p.name)&&applied.nutrition){
-    return {...applied,nutrition:{...applied.nutrition,densityGramsPerMl:1}};
+   if(!options.manual&&!ingredientScale(applied)&&applied.nutrition){
+    const drink=isWaterBasedDrink(nextItem.name,`${p.brand??''} ${p.name}`);
+    const amt=ingredientAmount(nextItem);
+    if(drink&&(pb.unit==='g'&&amt.unit==='ml'||pb.unit==='ml'&&amt.unit==='g')){
+     return {...applied,nutrition:{...applied.nutrition,densityGramsPerMl:1}};
+    }
+    if(drink&&pb.unit==='serving'&&(amt.unit==='ml'||amt.unit==='g')){
+     const perServingMl=defaultDrinkServingMl([p.name,p.specification,p.note,...(p.aliases??[])].filter(Boolean).join(' '));
+     const totalMl=Math.round(perServingMl*pb.quantity*100)/100;
+     return {
+      ...applied,
+      nutrition:{
+       ...applied.nutrition,
+       source:'estimate' as const,
+       basis:`${applied.nutrition.basis}（按每份约${perServingMl}ml换算）`,
+       labelBasis:{quantity:totalMl,unit:'ml' as const},
+       ...(amt.unit==='g'?{densityGramsPerMl:1}:{}),
+      },
+     };
+    }
+    if(ingredientScale(nextItem))return nextItem;
    }
    return applied;
   }
