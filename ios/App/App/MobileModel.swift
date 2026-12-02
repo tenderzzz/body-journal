@@ -66,7 +66,7 @@ final class MobileModel: NSObject, SFSafariViewControllerDelegate, URLSessionTas
       case "modelAuthorize":
         try start(call, presenter: presenter)
       case "modelRead", "modelWrite":
-        guard let name = call.getString("name"), ["registration", "deepseek", "host"].contains(name)
+        guard let name = call.getString("name"), ["registration", "deepseek", "gemini", "host"].contains(name)
         else { throw JournalFailure("无效的凭据名称。") }
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
           kSecAttrService as String: "local.bodyjournal.models.v1", kSecAttrAccount as String: name]
@@ -93,14 +93,29 @@ final class MobileModel: NSObject, SFSafariViewControllerDelegate, URLSessionTas
           call.resolve()
         }
       case "modelFetch":
-        guard let route = call.getString("route"), let endpoint = routes[route], let url = URL(string: endpoint)
-        else { throw JournalFailure("未知模型服务。") }
-        var req = URLRequest(url: url)
-        if let auth = call.getString("bearer"), ["models", "responses", "deepseek"].contains(route) {
-          guard !auth.contains("\n"), !auth.contains("\r") else { throw JournalFailure("凭据格式错误。") }
-          req.setValue("Bearer " + auth, forHTTPHeaderField: "Authorization")
+        guard let route = call.getString("route") else { throw JournalFailure("未知模型服务。") }
+        let url: URL
+        if route == "gemini" {
+          guard let model = call.getString("model"),
+            model.range(of: "^[a-zA-Z0-9._-]{3,100}$", options: .regularExpression) != nil,
+            let target = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):streamGenerateContent?alt=sse")
+          else { throw JournalFailure("无效的 Gemini 模型名称。") }
+          url = target
+        } else {
+          guard let endpoint = routes[route], let target = URL(string: endpoint)
+          else { throw JournalFailure("未知模型服务。") }
+          url = target
         }
-        if ["token", "responses", "deepseek"].contains(route) {
+        var req = URLRequest(url: url)
+        if let auth = call.getString("bearer"), ["models", "responses", "deepseek", "gemini"].contains(route) {
+          guard !auth.contains("\n"), !auth.contains("\r") else { throw JournalFailure("凭据格式错误。") }
+          if route == "gemini" {
+            req.setValue(auth, forHTTPHeaderField: "x-goog-api-key")
+          } else {
+            req.setValue("Bearer " + auth, forHTTPHeaderField: "Authorization")
+          }
+        }
+        if ["token", "responses", "deepseek", "gemini"].contains(route) {
           guard let body = call.getString("body"), body.utf8.count <= 48 * 1024 * 1024 else { throw JournalFailure("请求过大，请减少所选照片。") }
           req.httpMethod = "POST"
           req.setValue(route == "token" ? "application/x-www-form-urlencoded" : "application/json", forHTTPHeaderField: "Content-Type")

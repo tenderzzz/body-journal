@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { MobileModels } from './models';
+import { GEMINI_FREE_MODELS } from '../shared/types';
 import sample from '../../assets/connection-test.png?inline';
 
 export function ModelSettings({ models }: { models: MobileModels }) {
   const [settings, set] = useState(() => models.settings()),
-    [connected, connect] = useState({ chatgpt: false, deepseek: false });
+    [connected, connect] = useState({ chatgpt: false, deepseek: false, gemini: false });
   const [key, setKey] = useState(''),
     [busy, working] = useState(false),
     [message, show] = useState('');
@@ -44,10 +45,12 @@ export function ModelSettings({ models }: { models: MobileModels }) {
             onChange={(e) => {
               models.configure({ provider: e.target.value as typeof p });
               set(models.settings());
+              setKey('');
               show('');
             }}
           >
             <option value="chatgpt">ChatGPT 订阅</option>
+            <option value="gemini">Gemini 免费 API</option>
             <option value="deepseek">DeepSeek API</option>
           </select>
         </label>
@@ -79,13 +82,37 @@ export function ModelSettings({ models }: { models: MobileModels }) {
           </>
         ) : (
           <>
+            {p === 'gemini' && (
+              <label>
+                免费档模型
+                <select
+                  value={settings.geminiModel || 'gemini-2.5-flash'}
+                  onChange={(e) => {
+                    models.configure({ geminiModel: e.target.value });
+                    set(models.settings());
+                  }}
+                >
+                  {GEMINI_FREE_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label>
               本机 API 密钥
               <input
                 type="password"
                 autoComplete="off"
                 value={key}
-                placeholder={connected.deepseek ? '已保存，可输入新密钥' : '输入自己的 DeepSeek 密钥'}
+                placeholder={
+                  connected[p]
+                    ? '已保存，可输入新密钥'
+                    : p === 'gemini'
+                      ? '粘贴以 AIza 开头的 Gemini 密钥'
+                      : '输入自己的 DeepSeek 密钥'
+                }
                 onChange={(e) => setKey(e.target.value)}
               />
             </label>
@@ -93,7 +120,7 @@ export function ModelSettings({ models }: { models: MobileModels }) {
               disabled={!key.trim()}
               onClick={() =>
                 action(async () => {
-                  await models.key(key);
+                  await models.key(key, p);
                   setKey('');
                   show('密钥已保存');
                 })
@@ -101,11 +128,11 @@ export function ModelSettings({ models }: { models: MobileModels }) {
             >
               保存密钥
             </button>
-            {connected.deepseek && (
+            {connected[p] && (
               <button
                 onClick={() =>
                   action(async () => {
-                    await models.key('');
+                    await models.key('', p);
                     setKey('');
                   })
                 }

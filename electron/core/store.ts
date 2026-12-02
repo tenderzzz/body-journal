@@ -72,7 +72,7 @@ export class HealthStore {
       CREATE TABLE IF NOT EXISTS usage(id TEXT PRIMARY KEY,month TEXT NOT NULL,provider TEXT NOT NULL,input INTEGER NOT NULL,output INTEGER NOT NULL,cost REAL NOT NULL,state TEXT NOT NULL,at TEXT NOT NULL);
       `);
     if(!this.db.prepare('SELECT value FROM config WHERE key=?').get('settings')) {
-      this.setSettings({provider:'chatgpt',chatgptModel:'',deepseekModel:'deepseek-flash',deepseekBudget:0,deepseekInputPrice:0.3,deepseekOutputPrice:1.2,inbox:defaultInbox,timezone:'Asia/Shanghai',goals:{goal:'',kcal:null,protein:null,training:''}});
+      this.setSettings({provider:'chatgpt',chatgptModel:'',geminiModel:'gemini-2.5-flash',deepseekModel:'deepseek-flash',deepseekBudget:0,deepseekInputPrice:0.3,deepseekOutputPrice:1.2,inbox:defaultInbox,timezone:'Asia/Shanghai',goals:{goal:'',kcal:null,protein:null,training:''}});
     }
     // A crashed request is never presented as a completed answer or forgotten spend.
     this.db.prepare("UPDATE usage SET state='uncertain' WHERE state='reserved'").run();
@@ -160,7 +160,7 @@ export class HealthStore {
     if(corrections.length)this.backup(path.join(this.root,'backups',`before-energy-parsing-${Date.now()}.bodyjournal`));
     this.transaction(()=>{for(const {r,analysis} of corrections)this.commitRevision(r,{...r,analysis});this.setConfig('energyParsingV1',true);});return corrections.length;
   }
-  getSettings():Settings { return parseJSON(this.db.prepare('SELECT value FROM config WHERE key=?').get('settings')!.value); }
+  getSettings():Settings { const raw=parseJSON<Omit<Settings,'geminiModel'>&{geminiModel?:string}>(this.db.prepare('SELECT value FROM config WHERE key=?').get('settings')!.value); return {...raw,geminiModel:raw.geminiModel||'gemini-2.5-flash'}; }
   setSettings(value:unknown) { const s=settingsSchema.parse(value),old=this.getConfig<Settings>('settings'); this.db.prepare('INSERT INTO config VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('settings',JSON.stringify(s));if(this.energy&&!this.energy.mirroring&&(!old||old.goals.kcal!==s.goals.kcal||old.goals.protein!==s.goals.protein))this.energy.rememberManualTarget(s.goals.kcal,s.goals.protein);if(this.energy&&old?.timezone!==s.timezone)this.energy.invalidate(); return s; }
   getConfig<T>(key:string):T|undefined { const row=this.db.prepare('SELECT value FROM config WHERE key=?').get(key); return row?parseJSON<T>(row.value):undefined; }
   setConfig(key:string,value:unknown) { this.db.prepare('INSERT INTO config VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,JSON.stringify(value)); }
@@ -1104,7 +1104,7 @@ export class HealthStore {
     z.object({archived:z.array(z.string().min(1).max(100)).max(500),overrides:z.record(z.string(),z.enum(['per_hand','total','machine','bodyweight','unknown']))}).parse(this.getConfig('exerciseRules')??{archived:[],overrides:{}});
     z.array(z.string().min(1).max(80)).parse(this.getConfig('ignoredFoodCandidates')??[]);
     z.array(z.object({raw:z.string().max(200),name:z.string().min(1).max(100)})).max(1000).parse(this.exerciseAliases());
-    for(const row of this.db.prepare('SELECT * FROM usage').iterate())z.object({id:idSchema,month:z.string().regex(/^\d{4}-\d{2}$/),provider:z.enum(['chatgpt','deepseek']),input:z.number().int().nonnegative(),output:z.number().int().nonnegative(),cost:z.number().finite().nonnegative(),state:z.enum(['reserved','uncertain','complete'])}).parse(row);
+    for(const row of this.db.prepare('SELECT * FROM usage').iterate())z.object({id:idSchema,month:z.string().regex(/^\d{4}-\d{2}$/),provider:z.enum(['chatgpt','deepseek','gemini']),input:z.number().int().nonnegative(),output:z.number().int().nonnegative(),cost:z.number().finite().nonnegative(),state:z.enum(['reserved','uncertain','complete'])}).parse(row);
     for(const row of this.db.prepare('SELECT * FROM memory_episodes').iterate()){
       const e=parseJSON<Episode>(row.doc);
       if(row.id!==e.id||typeof e.quote!=='string'||e.quote.length>2000||!topicOf(e.quote)||!Number.isFinite(Date.parse(e.occurredAt))||!Number.isFinite(Date.parse(e.recordedAt)))throw new Error('备份话题线索无效');
@@ -1136,7 +1136,7 @@ export class HealthStore {
     const settings=settingsSchema.parse(b.settings); settings.inbox=this.getSettings().inbox;
     const revisionRows=z.array(z.object({seq:z.number().int().positive(),entity:z.enum(['record','memory']),id:idSchema,doc:z.string(),at:z.iso.datetime({offset:true})})).max(1000000).parse(b.tables.revisions);
     for(const row of revisionRows){const value=JSON.parse(row.doc);if(value.id!==row.id)throw new Error('备份修订的编号不一致');if(row.entity==='memory')memoryInputSchema.parse(value);else {envelopeSchema.parse({version:1,...value,body:value.body??undefined,attachments:[]});if(value.analysis)analysisSchema.parse(value.analysis);recordProgressSchema.parse(value);if(!Number.isInteger(value.revision)||value.revision<1)throw new Error('备份修订版本无效');}}
-    const usageRows=z.array(z.object({id:idSchema,month:z.string().regex(/^\d{4}-\d{2}$/),provider:z.enum(['chatgpt','deepseek']),input:z.number().int().nonnegative(),output:z.number().int().nonnegative(),cost:z.number().finite().nonnegative(),state:z.enum(['reserved','uncertain','complete']),at:z.iso.datetime({offset:true})})).parse(b.tables.usage);
+    const usageRows=z.array(z.object({id:idSchema,month:z.string().regex(/^\d{4}-\d{2}$/),provider:z.enum(['chatgpt','deepseek','gemini']),input:z.number().int().nonnegative(),output:z.number().int().nonnegative(),cost:z.number().finite().nonnegative(),state:z.enum(['reserved','uncertain','complete']),at:z.iso.datetime({offset:true})})).parse(b.tables.usage);
     for(const table of ['records','revisions','memories','messages','usage']) {const rows=b.tables[table];if(!Array.isArray(rows))throw new Error('备份缺少必要的数据表');const keys=rows.map(r=>table==='revisions'?(r as {seq:number}).seq:(r as {id:string}).id);if(new Set(keys).size!==keys.length)throw new Error('备份包含重复编号');}
     const staged=b.files.map(f=>{ if(!/^(attachments\/[a-zA-Z0-9_-]+\/[a-f0-9]{64}\.(jpeg|png|webp|gif)|raw\/[a-zA-Z0-9_-]+\.json)$/.test(f.path)) throw new Error('备份包含无效文件路径'); const data=Buffer.from(f.base64,'base64'); if(sha256(data)!==f.sha256) throw new Error('备份文件校验失败'); return {file:safePath(this.root,f.path),data,relative:f.path}; });
     const files=new Map(staged.map(s=>[s.relative,s]));

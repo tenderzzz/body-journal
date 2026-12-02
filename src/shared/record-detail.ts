@@ -5,7 +5,7 @@ const amount = z
   .object({ low: z.number().nonnegative(), high: z.number().nonnegative() })
   .refine((r) => r.low <= r.high);
 const modelRun = z.object({
-  provider: z.enum(['chatgpt', 'deepseek']),
+  provider: z.enum(['chatgpt', 'deepseek', 'gemini']),
   model: z.string().max(160),
   promptVersion: z.string().max(100),
 });
@@ -20,7 +20,7 @@ export const savedAnalysis = localAnalysisSchema.extend({
   estimatedFoods: z.array(z.string().max(200)).max(40).optional(),
   unmatched: z.array(z.string().max(200)).max(40).optional(),
   at: timeSchema,
-  engine: z.enum(['local', 'chatgpt', 'deepseek']),
+  engine: z.enum(['local', 'chatgpt', 'deepseek', 'gemini']),
   modelRun: modelRun.optional(),
 });
 const followup = z.object({

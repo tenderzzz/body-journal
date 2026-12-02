@@ -1,5 +1,5 @@
 import { newDeviceUUID } from '../shared/device-sync';
-import { readOpenAI, readDeepSeek, providerError } from '../../electron/ai/transport';
+import { readOpenAI, readDeepSeek, readGemini, buildGeminiBody, providerError } from '../../electron/ai/transport';
 import type { Provider } from '../shared/types';
 import type { PhoneJournalModel } from './journal';
 
@@ -29,6 +29,7 @@ function decode(s: string) {
 type Preference = {
   provider: Provider;
   model: string;
+  geminiModel: string;
   models: string[];
   usage: Partial<Record<Provider, { calls: number; input: number; output: number }>>;
   tests: Partial<Record<Provider, string>>;
@@ -40,6 +41,7 @@ export class MobileModels {
     return {
       provider: 'chatgpt',
       model: '',
+      geminiModel: 'gemini-2.5-flash',
       models: [],
       usage: {},
       tests: {},
@@ -64,20 +66,22 @@ export class MobileModels {
     return {
       chatgpt: !!reg?.access && reg.scope.split(' ').includes(direct),
       deepseek: !!(await this.read('deepseek')),
+      gemini: !!(await this.read('gemini')),
     };
   }
-  async key(value: string) {
-    await this.write('deepseek', value.trim());
+  async key(value: string, provider: 'deepseek' | 'gemini' = 'deepseek') {
+    await this.write(provider, value.trim());
   }
   async disconnect() {
     await this.write('registration', '');
     this.configure({ models: [], model: '', tests: { ...this.settings().tests, chatgpt: undefined } });
   }
-  private async request(route: string, body?: string, bearer?: string) {
+  private async request(route: string, body?: string, bearer?: string, model?: string) {
     const reply = await this.phone.call<{ status: number; body: string }>('modelFetch', {
       route,
       body,
       bearer,
+      ...(model ? { model } : {}),
     });
     return new Response(reply.body, { status: reply.status });
   }
@@ -247,12 +251,18 @@ export class MobileModels {
     this.configure({ models, model: models.includes(prior) ? prior : models[0] });
   }
   async infer(instructions: string, text: string, images: string[]) {
-    const { provider, model: selected } = this.settings(),
-      open = provider === 'chatgpt';
-    const model = open ? selected : 'deepseek-flash';
+    const { provider, model: selected, geminiModel } = this.settings(),
+      open = provider === 'chatgpt',
+      isGemini = provider === 'gemini';
+    const model = open ? selected : isGemini ? geminiModel || 'gemini-2.5-flash' : 'deepseek-flash';
     if (!model) throw Error('请先在「同步 → 手机分析」选择账号可用的模型。');
-    const bearer = open ? await this.access() : await this.read('deepseek');
-    if (!bearer) throw Error('请先在手机分析设置填写自己的 DeepSeek 密钥。');
+    const bearer = open ? await this.access() : await this.read(isGemini ? 'gemini' : 'deepseek');
+    if (!bearer)
+      throw Error(
+        isGemini
+          ? '请先在手机分析设置填写自己的 Gemini API 密钥。'
+          : '请先在手机分析设置填写自己的 DeepSeek 密钥。',
+      );
     const body = open
       ? {
           model,
@@ -269,25 +279,32 @@ export class MobileModels {
             },
           ],
         }
-      : {
-          model,
-          messages: [
-            { role: 'system', content: instructions },
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text },
-                ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
-              ],
-            },
-          ],
-          thinking: { type: 'disabled' },
-          max_tokens: 6144,
-          stream: true,
-          stream_options: { include_usage: true },
-        };
-    const r = await this.request(open ? 'responses' : 'deepseek', JSON.stringify(body), bearer);
-    const result = await (open ? readOpenAI : readDeepSeek)(r, () => {});
+      : isGemini
+        ? buildGeminiBody(instructions, text, images)
+        : {
+            model,
+            messages: [
+              { role: 'system', content: instructions },
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text },
+                  ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
+                ],
+              },
+            ],
+            thinking: { type: 'disabled' },
+            max_tokens: 6144,
+            stream: true,
+            stream_options: { include_usage: true },
+          };
+    const r = await this.request(
+      open ? 'responses' : isGemini ? 'gemini' : 'deepseek',
+      JSON.stringify(body),
+      bearer,
+      isGemini ? model : undefined,
+    );
+    const result = await (open ? readOpenAI : isGemini ? readGemini : readDeepSeek)(r, () => {});
     const usage = this.settings().usage,
       prior = usage[provider] ?? { calls: 0, input: 0, output: 0 };
     this.configure({

@@ -9,7 +9,7 @@ import { dishNameSimilarity } from '../src/shared/dishes';
 import { computeStats, validMemory } from '../src/shared/stats';
 import { HealthStore } from '../electron/core/store';
 import { FoodCatalog } from '../electron/core/nutrition';
-import { readDeepSeek, readOpenAI } from '../electron/ai/transport';
+import { readDeepSeek, readOpenAI, readGemini, buildGeminiBody } from '../electron/ai/transport';
 import { PhoneJournalModel, type JournalBridge } from '../src/mobile/journal';
 import { PhoneAnalysis, healthRecord } from '../src/mobile/analysis';
 import { PhoneAnalysisQueue } from '../src/mobile/analysis-queue';
@@ -849,4 +849,112 @@ test('renaming a saved common drink or food keeps linkage and stops re-recommend
     savedLegacy.id,
   );
   assert.ok(renamedAgain.food!.aliases!.includes('Costa咖啡'));
+});
+
+test('Gemini free-tier SSE skips thought parts, surfaces region/key/quota errors, and survives backup restore', async (t) => {
+  const body = buildGeminiBody('系统指令', '分析这餐', ['data:image/png;base64,iVBORw0KGgo=']);
+  assert.equal(body.system_instruction?.parts[0].text, '系统指令');
+  assert.equal(body.contents[0].parts.length, 2);
+  assert.deepEqual(body.contents[0].parts[1], {
+    inline_data: { mime_type: 'image/png', data: 'iVBORw0KGgo=' },
+  });
+
+  const ssePayload =
+    'data: ' +
+    JSON.stringify({
+      candidates: [
+        {
+          content: {
+            parts: [
+              { thought: true, text: '先思考一下...' },
+              { text: '{"summary":"鸡胸肉餐",' },
+            ],
+          },
+        },
+      ],
+    }) +
+    '\n\ndata: ' +
+    JSON.stringify({
+      candidates: [
+        {
+          content: { parts: [{ text: '"questions":[]}' }] },
+          finishReason: 'STOP',
+        },
+      ],
+      usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 35, thoughtsTokenCount: 15 },
+    }) +
+    '\n\n';
+  const deltas: string[] = [];
+  const parsed = await readGemini(new Response(ssePayload, { status: 200 }), (d) => deltas.push(d));
+  assert.equal(parsed.text, '{"summary":"鸡胸肉餐","questions":[]}');
+  assert.equal(parsed.input, 120);
+  assert.equal(parsed.output, 50);
+  assert.equal(deltas.length, 2);
+
+  const hkBlocked = new Response(
+    JSON.stringify({ error: { status: 'FAILED_PRECONDITION', message: 'User location is not supported for the API use.' } }),
+    { status: 400 },
+  );
+  await assert.rejects(() => readGemini(hkBlocked, () => {}), /地区不受 Gemini API 支持/);
+
+  const badKey = new Response(
+    JSON.stringify({ error: { status: 'INVALID_ARGUMENT', message: 'API key not valid. Please pass a valid API key.' } }),
+    { status: 400 },
+  );
+  await assert.rejects(() => readGemini(badKey, () => {}), /密钥无效/);
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'bodyjournal-gemini-store-'));
+  const store = new HealthStore(dir, new FoodCatalog([]), path.join(dir, 'inbox'), false);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  store.setSettings({ ...store.getSettings(), provider: 'gemini', geminiModel: 'gemini-2.5-flash-lite' });
+  const usageId = store.reserveUsage('gemini', 0);
+  store.finishUsage(usageId, 120, 50, 0);
+  const m = store.importEnvelope({
+    version: 1,
+    id: 'gemini-meal-1',
+    kind: 'meal',
+    text: '水煮蛋2个',
+    occurredAt: '2026-12-01T08:00:00+08:00',
+    timezone: 'Asia/Shanghai',
+  }).record;
+  const analyzed = store.applyAnalysis(
+    m.id,
+    {
+      summary: '水煮蛋2个',
+      questions: [],
+      assumptions: [],
+      ingredients: [
+        {
+          name: '水煮蛋',
+          foodId: null,
+          grams: { low: 100, high: 100 },
+          assumption: '2个鸡蛋约100g',
+          nutrition: {
+            source: 'estimate',
+            basis: '常见鸡蛋营养',
+            per100g: {
+              kcal: { low: 144, high: 144 },
+              protein: { low: 13, high: 13 },
+              carbs: { low: 1, high: 1 },
+              fat: { low: 10, high: 10 },
+            },
+          },
+        },
+      ],
+    },
+    'gemini',
+    m.revision,
+    false,
+    { provider: 'gemini', model: 'gemini-2.5-flash-lite', promptVersion: 'journal-3' },
+  );
+  assert.equal(analyzed.analysis!.engine, 'gemini');
+  assert.equal(detailOf(analyzed).analysis!.modelRun?.provider, 'gemini');
+  const backupFile = path.join(dir, 'gemini-test.bodyjournal');
+  store.backup(backupFile);
+  store.restoreFile(backupFile);
+  assert.equal(store.getSettings().provider, 'gemini');
+  assert.equal(store.getSettings().geminiModel, 'gemini-2.5-flash-lite');
 });
