@@ -18,6 +18,9 @@ do {
   case "save":
     try db.save(
       id: args["id"] as! String, previous: args["previous"] as! Int, doc: args["doc"] as! String)
+  case "storageInfo": output = try db.localStorageInfo()
+  case "deleteRows": try db.deleteRows((args["ids"] as? [String]) ?? [])
+  case "removePhotos": output["freedBytes"] = try db.removePhotos((args["names"] as? [String]) ?? [])
   case "folder":
     let dir = try SyncDirectory(
       root: URL(fileURLWithPath: args["folder"] as! String), code: args["code"] as! String)

@@ -83,5 +83,17 @@ export function buildDailyInsights(energy: EnergyReader, rules: ExerciseRules, n
     if (!months.has(key)) months.set(key, []);
     months.get(key)!.push(row);
   }
-  return { months, timezone, today, civilToday };
+  const cal = energy.calibrationCheck(now, read);
+  const calibration = {
+    eligible: cal.eligible,
+    windowDays: cal.windowDays,
+    validDays: cal.validDays,
+    requiredDays: cal.requiredDays,
+    impliedMaintenanceKcal: cal.impliedMaintenanceKcal,
+    formulaMaintenanceKcal: cal.formulaMaintenanceKcal,
+    suggestedOffsetKcal: cal.suggestedOffsetKcal,
+    activeOffsetKcal: cal.activeCalibration?.offsetKcal ?? null,
+    conclusion: cal.conclusion,
+  };
+  return { months, timezone, today, civilToday, calibration };
 }

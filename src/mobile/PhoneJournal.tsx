@@ -40,6 +40,10 @@ import { AnalysisQueuePanel } from './AnalysisQueuePanel';
 import { localInsights } from './local-insights';
 import type { PersonalLibrary } from '../shared/personal-library';
 import { LibraryPanel } from './LibraryPanel';
+import { StoragePanel } from './StoragePanel';
+import { QuickMealBar, type PhoneQuickMealDraft } from './QuickMealBar';
+import { FoodLibraryPanel, NutritionLabelCard } from './NutritionScanner';
+import type { Ingredient } from '../shared/types';
 import { MobileModels } from './models';
 import { ModelSettings } from './ModelSettings';
 import './phone.css';
@@ -197,6 +201,9 @@ function Editor({
   const [photos, select] = useState<number[]>([]),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  const [quickDraft, setQuickDraft] = useState<PhoneQuickMealDraft | null>(null);
+  const [scannedIngredients, setScannedIngredients] = useState<Ingredient[]>([]);
+  const [scanningLabel, setScanningLabel] = useState(false);
   const update = (v: Partial<PhoneRecord>) => set((current) => ({ ...current, ...v }));
   const today = calendarDay(new Date().toISOString(), r.timezone);
   const yesterday = addCalendarDays(today, -1);
@@ -224,13 +231,21 @@ function Editor({
               r.timezone,
             );
       if (!instant) throw Error('请核对发生时间。');
-      const fresh = { ...r, occurredAt: instant };
-      if (!base)
+      const useQuick = !base && r.kind === 'meal' && !!quickDraft && quickDraft.ingredients.length > 0;
+      let fresh: PhoneRecord = {
+        ...r,
+        text: useQuick ? r.text.trim() || quickDraft!.generatedText : r.text,
+        occurredAt: instant,
+      };
+      if (useQuick) {
+        fresh = await analysis.buildLocalMeal(fresh, quickDraft!.ingredients, quickDraft!.summary);
+      } else if (!base) {
         fresh.detail = detailOf({
           ...healthRecord(fresh),
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
+      }
       saved(await model.save(fresh, base ? stamp(base) : null, photos));
     } catch (e) {
       setError((e as Error).message);
@@ -335,6 +350,39 @@ function Editor({
               </span>
             </label>
           )}
+          {!base && r.kind === 'meal' && (
+            <>
+              <QuickMealBar
+                model={model}
+                customText={r.text}
+                extraIngredients={scannedIngredients}
+                onClearExtra={() => setScannedIngredients([])}
+                onChange={setQuickDraft}
+              />
+              {scanningLabel ? (
+                <NutritionLabelCard
+                  model={model}
+                  mode="meal"
+                  onClose={() => setScanningLabel(false)}
+                  onAddMealIngredient={(ing, savedPhoto) => {
+                    setScannedIngredients((prev) => [...prev, ing]);
+                    if (savedPhoto) {
+                      update({ photos: [...r.photos, savedPhoto] });
+                      if (id.archive) select([...photos, r.photos.length]);
+                    }
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setScanningLabel(true)}
+                >
+                  扫营养成分表（自动千焦转大卡）
+                </button>
+              )}
+            </>
+          )}
           {r.kind === 'body' && (
             <div className="measure-fields">
               {(
@@ -370,7 +418,13 @@ function Editor({
               rows={4}
               maxLength={100000}
               value={r.text}
-              placeholder={r.kind === 'meal' ? '吃了什么，大约多少？' : '写下这条记录…'}
+              placeholder={
+                !base && r.kind === 'meal' && quickDraft
+                  ? `已选模板（留空将自动记为：${quickDraft.generatedText}）`
+                  : r.kind === 'meal'
+                    ? '吃了什么，大约多少？'
+                    : '写下这条记录…'
+              }
               onChange={(e) => update({ text: e.target.value })}
             />
           </label>
@@ -508,7 +562,9 @@ function Pairing({
     <main className="phone-content">
       <h1>设备同步</h1>
       <ModelSettings models={models} />
+      <FoodLibraryPanel model={model} sync={sync} at={report?.at} />
       <LibraryPanel model={model} sync={sync} at={report?.at} />
+      <StoragePanel model={model} refresh={refresh} at={report?.at} />
       <p>
         {id.archive
           ? id.enabled

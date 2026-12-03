@@ -29,22 +29,33 @@ export async function exchange(
   store: ReplicaStore,
   folder: ExchangeFolder,
   listing?: string[],
+  purged?: Record<string, { at: string; ops?: string[] }>,
 ): Promise<SyncReport> {
   const report: SyncReport = { at: new Date().toISOString(), changed: 0, waiting: 0, issues: [] };
   const issues = new Set<string>();
   const issue = (e: unknown) => issues.add(e instanceof Error ? e.message : String(e));
   const files = listing ?? (await folder.list());
+  const purgedOps = new Set(Object.values(purged ?? {}).flatMap((p) => p.ops ?? []));
   let replicas = await store.replicas();
   const known = new Map(replicas.flatMap((r) => r.ops.map((op) => [op.id, op] as const)));
   const pending: Operation[] = [];
   for (const file of files) {
     const match = operationFile.exec(file);
     if (!match || known.has(match[1])) continue;
+    if (purgedOps.has(match[1])) {
+      await folder.remove?.(file).catch(() => {});
+      continue;
+    }
     try {
       const input = JSON.parse(await folder.read(file));
       if (input.version !== 1 && input.version !== 2 && input.version !== 3 && input.version !== 4) throw Error('发现新版变更，升级两端后点「立即同步」。');
       const op = operationSchema.parse(input);
       if (op.id !== match[1] || op.archive !== id.archive) throw Error('共享变更与文件编号或档案不一致。');
+      if (purged && Object.hasOwn(purged, op.record.id)) {
+        purgedOps.add(op.id);
+        await folder.remove?.(file).catch(() => {});
+        continue;
+      }
       pending.push(op);
     } catch (e) {
       issue(e);
@@ -111,6 +122,10 @@ export async function exchange(
   for (const file of files) {
     const match = receiptFile.exec(file);
     if (!match || match[2] === id.device) continue;
+    if (purgedOps.has(match[1])) {
+      await folder.remove?.(file).catch(() => {});
+      continue;
+    }
     const op = known.get(match[1]);
     if (!op || op.device !== id.device) continue;
     if (replicas.find((r) => r.ops.some((v) => v.id === op.id))?.acknowledged.includes(op.id)) {

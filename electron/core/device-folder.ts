@@ -15,6 +15,17 @@ import {
 import { publishInsights } from './phone-insights';
 import { calendarDay } from '../../src/shared/dates';
 import { exchange, type ExchangeFolder } from '../../src/shared/device-exchange';
+import {
+  cleanOrphanSyncMedia,
+  executeSyncRedundancyCleanup,
+  planSyncRedundancy,
+  syncPurgeManifests,
+  type StorageSummary,
+  type SyncCleanupResult,
+  type SyncFolderEntry,
+  type TrashPurgeResult,
+} from '../../src/shared/storage-cleanup';
+import type { InboxSync } from './inbox';
 
 type Prefs = { device: string; enabled: boolean; folder?: string; archive?: string };
 type Secrets = { read: () => Promise<string>; write: (code: string) => Promise<void> };
@@ -137,6 +148,9 @@ export class NativeFolder implements ExchangeFolder {
   }
   async list(): Promise<string[]> {
     return (await this.call('list')).names;
+  }
+  async inspect(): Promise<SyncFolderEntry[]> {
+    return (await this.call('inspect')).entries ?? [];
   }
   async read(name: string): Promise<string> {
     return (await this.call('read', { name })).text;
@@ -286,10 +300,32 @@ export class MacDeviceSync {
       await dir.openSession();
       try {
         this.store.deviceRecords.backfill();
-        const files = await dir.list();
-        this.report = await exchange({ archive, device }, this.store.deviceRecords.forExchange(files), dir, files);
+        let files = await dir.list();
+        const purgeSync = await syncPurgeManifests(
+          { archive, device },
+          dir,
+          files,
+          this.store.purgedRecords(),
+        );
+        if (purgeSync.changed) {
+          this.store.setConfig('purgedRecords', purgeSync.merged);
+          if (purgeSync.newlyPurgedIds.length > 0) {
+            this.store.purgeDeletedRecords(purgeSync.newlyPurgedIds);
+          }
+          files = await dir.list();
+        }
+        this.report = await exchange(
+          { archive, device },
+          this.store.deviceRecords.forExchange(files),
+          dir,
+          files,
+          this.store.purgedRecords(),
+        );
         try {
-          if (await this.personal.exchange({ archive, device }, dir, files)) this.requestedWhileRunning = true;
+          if (await this.personal.exchange({ archive, device }, dir, files)) {
+            this.requestedWhileRunning = true;
+            this.changed();
+          }
         } catch (e) {
           this.report.issues.push('历史档案：' + (e as Error).message);
         }
@@ -329,5 +365,132 @@ export class MacDeviceSync {
     }
     this.changed();
     return this.status();
+  }
+  async storageSummary(inboxSync?: InboxSync): Promise<StorageSummary> {
+    if (this.running) await this.running.catch(() => {});
+    const local = this.store.localStorageStats();
+    const inbox = inboxSync ? inboxSync.inspectStorage() : { inboxBytes: 0, cleanableCount: 0, cleanableBytes: 0 };
+    const { folder, archive, device, enabled } = this.prefs;
+    const syncConfigured = !!(enabled && folder && archive && this.store.deviceRecords.archive === archive);
+    let syncBytes = 0,
+      syncRedundantCount = 0,
+      syncRedundantBytes = 0;
+    if (syncConfigured) {
+      try {
+        const dir = new NativeFolder(this.binary, {
+          folder: folder!,
+          code: await this.recovery(),
+          local: path.join(this.store.root, 'attachments'),
+        });
+        await dir.openSession();
+        try {
+          const entries = await dir.inspect();
+          syncBytes = entries.reduce((sum, e) => sum + e.bytes, 0);
+          const { removable } = await planSyncRedundancy({
+            id: { archive: archive!, device },
+            folder: dir,
+            entries,
+            replicas: this.store.deviceRecords.all(),
+            purged: this.store.purgedRecords(),
+          });
+          syncRedundantCount = removable.length;
+          syncRedundantBytes = removable.reduce((sum, e) => sum + e.bytes, 0);
+        } finally {
+          dir.closeSession();
+        }
+      } catch {
+        /* Folder temporarily unavailable; still return local & inbox stats. */
+      }
+    }
+    return {
+      ...local,
+      inboxBytes: inbox.inboxBytes,
+      inboxCleanableCount: inbox.cleanableCount,
+      inboxCleanableBytes: inbox.cleanableBytes,
+      syncConfigured,
+      syncBytes,
+      syncRedundantCount,
+      syncRedundantBytes,
+    };
+  }
+  async cleanSyncFolder(inboxSync?: InboxSync): Promise<SyncCleanupResult> {
+    if (this.running) await this.running.catch(() => {});
+    const inboxRes = inboxSync ? inboxSync.cleanProcessed() : { removedFiles: 0, freedBytes: 0 };
+    let removedSyncFiles = 0,
+      syncFreedBytes = 0;
+    const { folder, archive, device, enabled } = this.prefs;
+    if (enabled && folder && archive && this.store.deviceRecords.archive === archive) {
+      const dir = new NativeFolder(this.binary, {
+        folder,
+        code: await this.recovery(),
+        local: path.join(this.store.root, 'attachments'),
+      });
+      await dir.openSession();
+      try {
+        const entries = await dir.inspect();
+        const res = await executeSyncRedundancyCleanup({
+          id: { archive, device },
+          folder: dir,
+          entries,
+          replicas: this.store.deviceRecords.all(),
+          purged: this.store.purgedRecords(),
+        });
+        removedSyncFiles = res.removedFiles;
+        syncFreedBytes = res.freedBytes;
+      } finally {
+        dir.closeSession();
+      }
+    }
+    return {
+      removedSyncFiles,
+      removedInboxFiles: inboxRes.removedFiles,
+      freedBytes: inboxRes.freedBytes + syncFreedBytes,
+    };
+  }
+  async purgeTrash(): Promise<TrashPurgeResult> {
+    if (this.running) await this.running.catch(() => {});
+    const localRes = this.store.purgeDeletedRecords();
+    let removedSyncFiles = 0,
+      syncFreedBytes = 0;
+    const { folder, archive, device, enabled } = this.prefs;
+    if (enabled && folder && archive && this.store.deviceRecords.archive === archive) {
+      try {
+        const dir = new NativeFolder(this.binary, {
+          folder,
+          code: await this.recovery(),
+          local: path.join(this.store.root, 'attachments'),
+        });
+        await dir.openSession();
+        try {
+          const files = await dir.list();
+          await syncPurgeManifests({ archive, device }, dir, files, this.store.purgedRecords());
+          if (this.store.getConfig('personalLibraryEnabled')) {
+            await this.personal.exchange({ archive, device }, dir, await dir.list());
+          }
+          const entries = await dir.inspect();
+          const mediaRes = await cleanOrphanSyncMedia({
+            id: { archive, device },
+            folder: dir,
+            entries,
+            replicas: this.store.deviceRecords.all(),
+            purged: this.store.purgedRecords(),
+            keepPhotoHashes: this.store.activePhotoHashes(),
+          });
+          removedSyncFiles = mediaRes.removedFiles;
+          syncFreedBytes = mediaRes.freedBytes;
+        } finally {
+          dir.closeSession();
+        }
+      } catch {
+        /* Sync folder cleanup will retry automatically on next sync via purged-<device>. */
+      }
+    }
+    this.changed();
+    return {
+      purgedRecords: localRes.purgedIds.length,
+      removedPhotos: localRes.removedPhotos,
+      removedSyncFiles,
+      freedBytes: localRes.freedBytes + syncFreedBytes,
+    };
   }
 }

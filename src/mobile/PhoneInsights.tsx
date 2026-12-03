@@ -151,6 +151,21 @@ function Energy({ view, openDay }: { view: PhoneInsights; openDay: (date: string
           <ChevronRight size={16} />
         </button>
       </section>
+      {view.manifest.calibration && (
+        <section className="insight-section" aria-label="个人消耗校准参考">
+          <h2>个人消耗校准参考</h2>
+          {view.manifest.calibration.activeOffsetKcal != null && (
+            <p className="muted">
+              当前已启用校准：{view.manifest.calibration.activeOffsetKcal >= 0 ? '+' : ''}
+              {view.manifest.calibration.activeOffsetKcal} kcal/天
+            </p>
+          )}
+          <p>{view.manifest.calibration.conclusion}</p>
+          <p className="muted">
+            完整饮食与活动记录 {view.manifest.calibration.validDays}/{view.manifest.calibration.windowDays} 天。可在 Mac「能量 → 看趋势」采纳校准或一键恢复默认公式。
+          </p>
+        </section>
+      )}
     </>
   );
 }

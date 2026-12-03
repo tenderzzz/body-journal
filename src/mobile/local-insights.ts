@@ -56,6 +56,7 @@ export function localInsights(
       civilToday: built.civilToday,
       updated: now.toISOString(),
       months: {},
+      calibration: lib ? built.calibration : cache?.manifest.calibration,
     },
     days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)),
   };

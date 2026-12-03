@@ -1,13 +1,14 @@
 import type {
   HealthRecord,
   DailyEnergyInput,
+  EnergyCalibrationCheck,
   EnergyProfile,
   EnergyTarget,
   DailyEnergyEstimate,
   StepReference,
   ActivityLevel,
 } from './types';
-import { addDays, indexEnergyRecords, estimateDay } from './energy';
+import { addDays, evaluateExpenditureCalibration, indexEnergyRecords, estimateDay } from './energy';
 import { journalDay } from './dates';
 import { daySchema } from '../../electron/core/energy-validation';
 const median = (values: number[]) => {
@@ -63,8 +64,18 @@ export abstract class EnergyReader {
   profileAt(date: string, read?: EnergyRead) {
     return (read?.profiles ?? this.profiles())
       .filter((p) => p.effectiveDate <= date)
-      .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate))
+      .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.createdAt.localeCompare(b.createdAt))
       .at(-1);
+  }
+  calibrationCheck(now = new Date(), read = this.read()): EnergyCalibrationCheck {
+    const today = this.today(now);
+    const activeProfile = this.profileAt(today, read);
+    return evaluateExpenditureCalibration({
+      today,
+      activeProfile,
+      weights: read.weights,
+      getDay: (date) => this.day(date, read),
+    });
   }
   targetAt(date: string, read?: EnergyRead) {
     const t = (read?.targets ?? this.targets())

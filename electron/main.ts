@@ -13,10 +13,12 @@ import { existsSync, mkdirSync, readFileSync, statSync, renameSync, rmSync } fro
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HealthStore, atomicWrite, sniffImage } from './core/store';
+import { isEncryptedArchive } from './core/archive';
 import { FoodCatalog } from './core/nutrition';
 import { splitHistorical } from './core/parser';
 import { needsAnalysis } from '../src/shared/stats';
-import { envelopeSchema, idSchema, readableError, memoryInputSchema } from './core/validation';
+import { envelopeSchema, idSchema, ingredientSchema, readableError, memoryInputSchema } from './core/validation';
+import { buildQuickMealOptions } from '../src/shared/quick-meals';
 import { ChatGPTAuth, type SecretStorage } from './ai/auth';
 import type {NetworkFetch} from './ai/network';
 import { AssistantService } from './ai/service';
@@ -37,6 +39,7 @@ let deviceSync:MacDeviceSync;
 let devicePoll:ReturnType<typeof setInterval>;
 let queries:JournalQueries;let inboxSync:InboxSync;
 const attachments=new Map<string,{name:string;mime:string;base64:string;at:number}>();
+const pendingRestores=new Map<string,{filePath:string;encrypted:boolean;at:number}>();
 function emit(event:Record<string,unknown>,fromSync=false){
   if(!fromSync&&event.type==='changed'&&(!Array.isArray(event.scopes)||event.scopes.some(s=>['energy','records','trends'].includes(s))))deviceSync?.request();
   if(win&&!win.isDestroyed())win.webContents.send('health:event',event);}
@@ -82,6 +85,12 @@ async function invoke(action:string,payload:any) {
     case 'calendar:get':return queries.calendar(payload);
     case 'trends:get':return queries.trends(payload);
     case 'profile:get':return {memories:store.memories(),commonDishes:store.commonDishes(),foodCandidates:store.foodCandidates(false)};
+    case 'meal:quickOptions':{
+      const options=buildQuickMealOptions({dishes:store.commonDishes(),memories:store.memories(),records:store.records(),catalog:store.catalog});
+      const foodIds=[...new Set(options.flatMap(o=>o.ingredients.map(i=>i.foodId).filter((id):id is number=>id!==null)))];
+      const catalogFoods=foodIds.map(id=>store.catalog.get(id)).filter((f):f is Food=>!!f);
+      return {options,catalogFoods};
+    }
     case 'dish:forRecord':{const id=idSchema.parse(payload.id);return store.commonDishes().filter(d=>d.recordIds.includes(id));}
     case 'exercise:examples':return store.db.prepare("SELECT json_extract(j.value,'$.originalExercise') AS raw,j.value FROM records r,json_each(r.doc,'$.analysis.sets') j WHERE coalesce(json_extract(r.doc,'$.deleted'),0)=0 GROUP BY coalesce(json_extract(j.value,'$.originalExercise'),json_extract(j.value,'$.exercise'))").all().map((r,i)=>({id:String(i),analysis:{sets:[JSON.parse(String(r.value))]}}));
     case 'energy:get':return store.energy.view(payload??{});
@@ -92,10 +101,12 @@ async function invoke(action:string,payload:any) {
     case 'energy:targetSave':{const result=store.energy.saveTarget(payload);emit({type:'changed',scopes:['energy','overview','messages']});return result;}
     case 'energy:goalApply':{const result=store.energy.applyProposal(idSchema.parse(payload.id));emit({type:'changed',scopes:['energy','overview','messages']});return result;}
     case 'energy:goalUndo':{store.energy.undoTarget(idSchema.parse(payload.id));emit({type:'changed',scopes:['energy','overview','messages']});return;}
+    case 'energy:calibrationApply':{const result=store.energy.applyCalibration();emit({type:'changed',scopes:['energy','overview','messages']});return result;}
+    case 'energy:calibrationReset':{const result=store.energy.resetCalibration();emit({type:'changed',scopes:['energy','overview','messages']});return result;}
     case 'attachment:choose':return chooseImages();
     case 'attachment:discard':{const tokens=z.array(z.string()).max(32).parse(payload?.tokens??[]);for(const t of tokens)attachments.delete(t);return;}
     case 'attachment:get':return store.attachmentData(idSchema.parse(payload.id),z.number().int().min(0).max(7).parse(payload.index));
-    case 'record:create':{const input=z.object({kind:z.enum(['meal','training','body','note']),text:z.string().max(100000),occurredAt:timeSchema,dateLocked:z.boolean().optional(),body:bodySchema.optional(),attachmentTokens:z.array(z.string()).max(8).default([])}).parse(payload);const images=input.attachmentTokens.map(t=>{const a=attachments.get(t);if(!a)throw new Error('图片选择已过期，请重新选择');return a;});const e={version:1,id:randomUUID(),kind:input.kind,text:input.text,occurredAt:input.occurredAt,dateLocked:input.dateLocked,timezone:store.getSettings().timezone,body:input.body,attachments:images};const r=store.importEnvelope(e).record;for(const t of input.attachmentTokens)attachments.delete(t);emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
+    case 'record:create':{const input=z.object({kind:z.enum(['meal','training','body','note']),text:z.string().max(100000),occurredAt:timeSchema,dateLocked:z.boolean().optional(),body:bodySchema.optional(),attachmentTokens:z.array(z.string()).max(8).default([]),ingredients:z.array(ingredientSchema).max(40).optional(),summary:z.string().max(500).optional()}).parse(payload);const images=input.attachmentTokens.map(t=>{const a=attachments.get(t);if(!a)throw new Error('图片选择已过期，请重新选择');return a;});const e={version:1,id:randomUUID(),kind:input.kind,text:input.text,occurredAt:input.occurredAt,dateLocked:input.dateLocked,timezone:store.getSettings().timezone,body:input.body,attachments:images};let r=store.importEnvelope(e).record;if(input.kind==='meal'&&input.ingredients?.length){r=store.applyAnalysis(r.id,{summary:input.summary||'按常吃模板快速录入',questions:[],assumptions:['录入时直接确认常吃模板与分量，独立保存本餐营养。'],ingredients:input.ingredients},'local',r.revision,true);}for(const t of input.attachmentTokens)attachments.delete(t);emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
     case 'record:update':{const id=idSchema.parse(payload.id);const r=store.revise(id,{text:payload.text,occurredAt:payload.occurredAt,body:payload.body,deleted:payload.deleted,followup:payload.followup},z.number().int().parse(payload.revision));emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
     case 'record:activityUpdate':{const r=store.updateActivity(payload);emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
     case 'record:undo':{const r=store.undoRecord(idSchema.parse(payload.id));emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
@@ -125,8 +136,13 @@ async function invoke(action:string,payload:any) {
     case 'shortcuts:open':return shell.openPath(resource('shortcuts'));
     case 'steps:shortcutInstall':{const error=await shell.openPath(resource('shortcuts/安装记步数.command'));if(error)throw new Error(error);return;}
     case 'docs:open':return shell.openPath(resource('docs/使用说明.html'));
-    case 'backup:save':{assertAvailable();const r=await dialog.showSaveDialog(win,{title:'保存完整备份',defaultPath:`身体手记-${new Date().toISOString().slice(0,10)}.bodyjournal`,filters:[{name:'身体手记备份',extensions:['bodyjournal']}]});if(r.canceled||!r.filePath)return;store.backup(r.filePath);return r.filePath;}
-    case 'backup:restore':{assertAvailable();const r=await dialog.showOpenDialog(win,{properties:['openFile'],filters:[{name:'身体手记备份',extensions:['bodyjournal']}]});if(r.canceled)return;const confirm=await dialog.showMessageBox(win,{type:'question',buttons:['取消','恢复备份'],defaultId:0,cancelId:0,message:'用所选备份恢复档案？',detail:'当前档案会先自动备份。账号密钥不会被导入或覆盖。'});if(confirm.response!==1)return;await deviceSync.pause();await inboxSync.stop();let backup;try{backup=store.restoreFile(r.filePaths[0]);runStoreMigrations();rmSync(path.join(app.getPath('userData'),'inbox-state.json'),{force:true});}finally{await restartInbox();}emit({type:'changed'});return backup;}
+    case 'backup:save':{assertAvailable();const pwd=z.string().max(500).optional().parse(payload?.password);const password=pwd?.trim()?pwd:undefined;const r=await dialog.showSaveDialog(win,{title:password?'保存加密完整备份':'保存完整备份',defaultPath:`身体手记-${new Date().toISOString().slice(0,10)}.bodyjournal`,filters:[{name:'身体手记备份',extensions:['bodyjournal']}]});if(r.canceled||!r.filePath)return;store.backup(r.filePath,password);return r.filePath;}
+    case 'backup:pickRestore':{assertAvailable();for(const [k,v] of pendingRestores)if(Date.now()-v.at>1800000)pendingRestores.delete(k);const r=await dialog.showOpenDialog(win,{properties:['openFile'],filters:[{name:'身体手记备份',extensions:['bodyjournal']}]});if(r.canceled||!r.filePaths[0])return null;const filePath=r.filePaths[0];const encrypted=isEncryptedArchive(filePath);const ticket=randomUUID();pendingRestores.set(ticket,{filePath,encrypted,at:Date.now()});return {ticket,name:path.basename(filePath),encrypted};}
+    case 'backup:restore':{assertAvailable();const input=z.object({ticket:z.uuid().optional(),password:z.string().max(500).optional()}).optional().parse(payload);let targetFile='';if(input?.ticket){const item=pendingRestores.get(input.ticket);if(!item||!existsSync(item.filePath))throw new Error('备份选择已过期，请重新选择备份文件。');targetFile=item.filePath;}else{const r=await dialog.showOpenDialog(win,{properties:['openFile'],filters:[{name:'身体手记备份',extensions:['bodyjournal']}]});if(r.canceled||!r.filePaths[0])return;const confirm=await dialog.showMessageBox(win,{type:'question',buttons:['取消','恢复备份'],defaultId:0,cancelId:0,message:'用所选备份恢复档案？',detail:'当前档案会先自动备份。账号密钥不会被导入或覆盖。'});if(confirm.response!==1)return;targetFile=r.filePaths[0];}await deviceSync.pause();await inboxSync.stop();let backup;try{backup=store.restoreFile(targetFile,input?.password);if(input?.ticket)pendingRestores.delete(input.ticket);runStoreMigrations();rmSync(path.join(app.getPath('userData'),'inbox-state.json'),{force:true});}finally{await restartInbox();}emit({type:'changed'});return backup;}
+    case 'storage:summary':return deviceSync.storageSummary(inboxSync);
+    case 'storage:cleanSync':{const res=await deviceSync.cleanSyncFolder(inboxSync);emit({type:'changed',scopes:['sync','overview']});return res;}
+    case 'storage:purgePreview':return store.previewTrashPurge();
+    case 'storage:purgeTrash':{assertAvailable();const res=await deviceSync.purgeTrash();emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return res;}
     case 'export':{const r=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],title:'选择导出位置'});if(r.canceled)return;const dir=path.join(r.filePaths[0],`身体手记导出-${Date.now()}`);store.exportReadable(dir);await shell.openPath(dir);return dir;}
     case 'chat:send':return assistant.chat(z.string().max(10000).parse(payload.text));
     case 'chat:cancel':assistant.cancel(z.object({taskId:idSchema.optional()}).strict().parse(payload??{}).taskId);return;
@@ -214,7 +230,7 @@ async function start(){
   const profileImport=path.join(app.getPath('userData'),'coach-profile-import.json');if(existsSync(profileImport)){store.saveCoachProfile(JSON.parse(readFileSync(profileImport,'utf8')));renameSync(profileImport,path.join(app.getPath('userData'),'coach-profile-imported.json'));}
   win=new BrowserWindow({width:1300,height:900,minWidth:860,minHeight:650,title:'身体手记',backgroundColor:'#f7faf9',titleBarStyle:'hiddenInset',trafficLightPosition:{x:20,y:20},show:false,webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}));win.webContents.on('will-navigate',(event)=>event.preventDefault());win.webContents.session.setPermissionRequestHandler((_wc,_perm,callback)=>callback(false));
-  ipcMain.handle('health:invoke',async(event,action,payload)=>{try{if(event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame)throw new Error('不允许的调用来源');const value=await invoke(String(action),payload);if(/^(record:(create|update|undo|setDeleted|analyze)|energy:(stepsSave|profileSave|daySave|targetSave|goalApply|goalUndo))$/.test(action))deviceSync.request();return {ok:true,value};}catch(e){return {ok:false,error:readableError(e)};}});
+  ipcMain.handle('health:invoke',async(event,action,payload)=>{try{if(event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame)throw new Error('不允许的调用来源');const value=await invoke(String(action),payload);if(/^(record:(create|update|undo|setDeleted|analyze)|energy:(stepsSave|profileSave|daySave|targetSave|goalApply|goalUndo|calibrationApply|calibrationReset))$/.test(action))deviceSync.request();return {ok:true,value};}catch(e){return {ok:false,error:readableError(e)};}});
   Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'身体手记',submenu:[{role:'about'},{type:'separator'},{role:'hide'},{role:'quit'}]},{label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},{label:'窗口',submenu:[{role:'minimize'},{role:'zoom'},{role:'front'}]}]));
   if(process.env.HEALTH_DEV==='1')await win.loadURL('http://127.0.0.1:5179');else await win.loadFile(path.join(app.getAppPath(),'dist/index.html'));
   win.show();

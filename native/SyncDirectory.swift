@@ -90,7 +90,7 @@ final class SyncDirectory {
   }
   private func allowed(_ name: String) -> Bool {
     name.range(
-      of: "^(op-\(guid)|ack-\(guid)-\(guid)|img-[a-f0-9]{64}|overview-\(guid)|view-[a-f0-9]{64}|library-\(guid)|ready-\(guid)|part-[a-f0-9]{64}|attempt-\(guid))$", options: .regularExpression) != nil
+      of: "^(op-\(guid)|ack-\(guid)-\(guid)|img-[a-f0-9]{64}|overview-\(guid)|view-[a-f0-9]{64}|library-\(guid)|ready-\(guid)|part-[a-f0-9]{64}|attempt-\(guid)|foods-\(guid)|purged-\(guid))$", options: .regularExpression) != nil
   }
   private func plain(_ data: Data, _ name: String) throws -> Data {
     do {
@@ -152,8 +152,32 @@ final class SyncDirectory {
   }
   private func removable(_ name: String) -> Bool {
     name.range(
-      of: "^(ack-\(guid)-\(guid)|view-[a-f0-9]{64}|part-[a-f0-9]{64})$",
+      of: "^(ack-\(guid)-\(guid)|view-[a-f0-9]{64}|part-[a-f0-9]{64}|op-\(guid)|img-[a-f0-9]{64}|attempt-\(guid))$",
       options: .regularExpression) != nil
+  }
+  func inspect() throws -> [[String: Any]] {
+    try coordinated(root, writing: false) { dir in
+      let names = try self.fm.contentsOfDirectory(atPath: dir.path)
+      var seen: [String: [String: Any]] = [:]
+      for raw in names {
+        var logical = raw
+        var placeholder = false
+        if raw.hasPrefix(".") && raw.hasSuffix(".icloud") {
+          logical = String(raw.dropFirst().dropLast(7))
+          placeholder = true
+        }
+        guard self.allowed(logical) || logical == self.marker else { continue }
+        let fileUrl = dir.appendingPathComponent(raw)
+        let info = try? fileUrl.resourceValues(forKeys: [
+          .fileSizeKey, .totalFileSizeKey, .ubiquitousItemDownloadingStatusKey,
+        ])
+        let size = info?.totalFileSize ?? info?.fileSize ?? 0
+        let downloaded = !placeholder && (info?.ubiquitousItemDownloadingStatus != .notDownloaded)
+        if let prev = seen[logical], prev["downloaded"] as? Bool == true { continue }
+        seen[logical] = ["name": logical, "bytes": size, "downloaded": downloaded]
+      }
+      return seen.values.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
+    }
   }
   func list() throws -> [String] {
     try coordinated(root, writing: false) { dir in
@@ -191,7 +215,7 @@ final class SyncDirectory {
     let url = root.appendingPathComponent(name)
     try coordinated(url, writing: true) { target in
       if self.fm.fileExists(atPath: target.path) {
-        let mutable = name.hasPrefix("overview-") || name.hasPrefix("library-")
+        let mutable = name.hasPrefix("overview-") || name.hasPrefix("library-") || name.hasPrefix("foods-") || name.hasPrefix("purged-")
         let existing = try self.localBytes(target, limit: mutable ? 1024 * 1024 : data.count + 28)
         if try self.plain(existing, name) == data { return }
         if mutable {
@@ -212,11 +236,13 @@ final class SyncDirectory {
   func remove(_ name: String) throws {
     guard removable(name) else { throw JournalFailure("不允许清理该类型的共享文件") }
     let url = root.appendingPathComponent(name)
-    guard fm.fileExists(atPath: url.path) else { return }
+    let placeholder = root.appendingPathComponent("." + name + ".icloud")
+    let targetUrl = fm.fileExists(atPath: url.path) ? url : (fm.fileExists(atPath: placeholder.path) ? placeholder : nil)
+    guard let existing = targetUrl else { return }
     var failure: NSError?
     var innerError: Error?
     let coordinator = NSFileCoordinator(filePresenter: nil)
-    coordinator.coordinate(writingItemAt: url, options: .forDeleting, error: &failure) { target in
+    coordinator.coordinate(writingItemAt: existing, options: .forDeleting, error: &failure) { target in
       if self.fm.fileExists(atPath: target.path) {
         do { try self.fm.removeItem(at: target) } catch { innerError = error }
       }
@@ -257,6 +283,7 @@ final class SyncDirectory {
     switch command {
     case "create", "bind": return [:]
     case "list": return ["names": try list()]
+    case "inspect": return ["entries": try inspect()]
     case "read":
       return ["text": String(decoding: try read(args["name"] as? String ?? ""), as: UTF8.self)]
     case "write":

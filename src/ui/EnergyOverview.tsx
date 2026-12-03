@@ -93,6 +93,13 @@ export function EnergyDashboard({overview,date,section,onSection,onDay,onAddStep
     {overview?<div className="energy-lead"><EnergyRing overview={overview} date={selectedDate!} onDate={onDay}/><StepsCard overview={overview} onAdd={onAddSteps}/></div>
       :<div className="digest-card card-loading" role={error?'alert':'status'}>{error||'正在整理能量记录…'}{error&&<button className="text-button" onClick={onRetry}>重新读取</button>}</div>}
     {overview&&<WeekChart days={overview.days} today={overview.today} date={selectedDate!} onDay={onDay}/>}
+    {overview?.calibration&&(overview.calibration.eligible||overview.calibration.activeCalibration)&&<section className="digest-card" aria-label="个人消耗校准参考" style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:12}}>
+      <div style={{minWidth:0,flex:'1 1 260px'}}>
+        <strong>个人消耗校准参考{overview.calibration.activeCalibration?`（已启用 ${overview.calibration.activeCalibration.offsetKcal>=0?'+':''}${overview.calibration.activeCalibration.offsetKcal} kcal/天）`:''}</strong>
+        <p style={{margin:'4px 0 0'}}>{overview.calibration.conclusion}</p>
+      </div>
+      <button type="button" className="button secondary" onClick={()=>onSection('trend')}>查看与管理校准</button>
+    </section>}
     <section className="digest-card energy-action-list" aria-label="能量详情入口">
       {actions.map(a=><button key={a.section} type="button" aria-label={a.label} aria-controls={section===a.section?'energy-detail-panel':undefined} aria-expanded={section===a.section} onClick={()=>onSection(a.section)}>
         <MetricIcon icon={a.icon} tone={a.tone}/><span><strong>{a.label}</strong><small>{a.note}</small></span><ChevronRight size={17} className="row-chevron"/></button>)}

@@ -1,5 +1,5 @@
 import {CARDIO_ACTIVITY_LABELS,cardioUsesSteps,recordCardio,walkingMET} from './cardio';
-import type {ActivityLevel, DailyEnergyEstimate, DailyEnergyInput, EnergyGoal, EnergyProfile, EnergyTarget, EnergyWorkout, HealthRecord, Range, RunEntry, DailyActivity, WalkingEstimate, ActivityDuplicate, StepReference} from './types';
+import type {ActivityLevel, DailyEnergyEstimate, DailyEnergyInput, EnergyCalibration, EnergyCalibrationCheck, EnergyGoal, EnergyProfile, EnergyTarget, EnergyWorkout, HealthRecord, Range, RunEntry, DailyActivity, WalkingEstimate, ActivityDuplicate, StepReference} from './types';
 import {journalDay as localDay,calendarDay,dayBounds,atTime} from './dates';
 import {inferSession,runCompletion} from './exercises';
 
@@ -51,7 +51,11 @@ export function initialEnergySuggestion(profile:EnergyProfile,weight:{id:string;
   const strength=workoutExtra(weight.kg,profile.strengthMinutes,{low:3.5,high:6},baseline);
   const runMet=runningMET(profile.runPace);if(profile.runPerWeek>0&&!runMet)return null;
   const run=workoutExtra(weight.kg,{low:profile.runMinutes,high:profile.runMinutes},runMet??{low:0,high:0},baseline);
-  const maintenance={low:baseline.low+(strength.low*profile.strengthPerWeek+run.low*profile.runPerWeek)/7,high:baseline.high+(strength.high*profile.strengthPerWeek+run.high*profile.runPerWeek)/7};
+  const calOffset=profile.calibration?.offsetKcal??0;
+  const maintenance={
+    low:Math.max(800,baseline.low+calOffset+(strength.low*profile.strengthPerWeek+run.low*profile.runPerWeek)/7),
+    high:Math.max(800,baseline.high+calOffset+(strength.high*profile.strengthPerWeek+run.high*profile.runPerWeek)/7)
+  };
   const kcal=round50(mid(maintenance)*({maintain:1,lose:.90,gain:1.05}[mode]));
   if(kcal<1000||kcal>6000)return null;
   return {maintenance,kcal,protein:profile.strengthPerWeek+profile.runPerWeek>0?Math.round(weight.kg*1.6):null,weightId:weight.id};
@@ -348,9 +352,15 @@ export function estimateDay(date:string,timezone:string,records:HealthRecord[]|E
   unsupported=unsupported||(unresolved&&walking?.pending!=='partial');
   const tooLong=workouts.reduce((sum,w)=>sum+w.minutes.high,0)>1440;
   if(tooLong){missing.push('当天训练时长合计超过24小时，请核对重复记录或时长');unsupported=true;}
-  const dailyBaseline=baseline?{low:Math.max(resting!,baseline.low+(walking?.correction?.low??0)),high:Math.max(resting!,baseline.high+(walking?.correction?.high??0))}:null;
-  const expenditure=dailyBaseline&&!tooLong?{low:dailyBaseline.low+workouts.reduce((s,w)=>s+w.extra.low,0),high:dailyBaseline.high+workouts.reduce((s,w)=>s+w.extra.high,0)}:null;
+  const formulaDailyBaseline=baseline?{low:Math.max(resting!,baseline.low+(walking?.correction?.low??0)),high:Math.max(resting!,baseline.high+(walking?.correction?.high??0))}:null;
+  const workoutLow=workouts.reduce((s,w)=>s+w.extra.low,0),workoutHigh=workouts.reduce((s,w)=>s+w.extra.high,0);
+  const formulaExpenditure=formulaDailyBaseline&&!tooLong?{low:formulaDailyBaseline.low+workoutLow,high:formulaDailyBaseline.high+workoutHigh}:null;
+  const calibrationOffset=profile?.calibration?.offsetKcal??0;
+  const safeFloor=resting!==null?Math.max(800,Math.round(resting*0.7)):800;
+  const dailyBaseline=formulaDailyBaseline?(calibrationOffset!==0?{low:Math.max(safeFloor,formulaDailyBaseline.low+calibrationOffset),high:Math.max(safeFloor,formulaDailyBaseline.high+calibrationOffset)}:formulaDailyBaseline):null;
+  const expenditure=dailyBaseline&&!tooLong?{low:dailyBaseline.low+workoutLow,high:dailyBaseline.high+workoutHigh}:null;
   if(baseline&&resting!==null&&baseline.low+(walking?.correction?.low??0)<resting)assumptions.push('步数调整后的日常消耗下限低于静息参考，已按静息参考截取；请核对平常步数与活动档位是否匹配。');
+  if(calibrationOffset!==0&&profile)assumptions.push(`已应用 ${profile.effectiveDate} 采纳的个人真实消耗校准（较公式估算 ${calibrationOffset>0?'+':''}${calibrationOffset} kcal/天）。`);
   const estimated=meals.filter(r=>r.analysis?.macros);
   const sumMacro=(key:'kcal'|'protein'):Range|null=>estimated.length?{low:estimated.reduce((s,r)=>s+r.analysis!.macros![key].low,0),high:estimated.reduce((s,r)=>s+r.analysis!.macros![key].high,0)}:null;
   const foodReady=meals.length>0&&estimated.length===meals.length&&meals.every(r=>r.status==='ready'&&!r.analysisPending&&!r.analysis?.unmatched?.length&&!r.timeSource);
@@ -360,5 +370,140 @@ export function estimateDay(date:string,timezone:string,records:HealthRecord[]|E
   if(!activityComplete)missing.push('活动记录存在待分析或待补充的信息');
   if(profile&&!profile.generalAdult)assumptions.push('当前不属于一般成年健身场景，仅展示记录与估算，不自动提供饮食目标。');
   const protein=sumMacro('protein'),kcal=sumMacro('kcal'),balance=mealComplete&&activityComplete&&kcal&&expenditure?{low:kcal.low-expenditure.high,high:kcal.high-expenditure.low}:null;
-  return {date,timezone,modelVersion:profile?.baselineAnchor?.modelVersion??LEGACY_ENERGY_MODEL_VERSION,profileId:profile?.id,weight,resting,baseline,dailyBaseline,expenditure,workouts,walking,duplicates,intake:{kcal,protein,meals:meals.length,estimated:estimated.length,complete:mealComplete},mealConfirmed,activityConfirmed,activityComplete,balance,balanceState:balance?(balance.high<0?'deficit':balance.low>0?'surplus':'uncertain'):'incomplete',target,targetDifference:target&&kcal?{low:target.kcal-kcal.high,high:target.kcal-kcal.low}:null,proteinDifference:target?.protein&&protein?{low:target.protein-protein.high,high:target.protein-protein.low}:null,sources:[...new Map([...refs([...day,...civilRecords,...runSources,...(measured&&!day.some(r=>r.id===measured.id)?[measured]:[])]),...(walking?.reference?.sources??[])].map(r=>[r.id,r])).values()],missing,assumptions};
+  return {date,timezone,modelVersion:profile?.baselineAnchor?.modelVersion??LEGACY_ENERGY_MODEL_VERSION,profileId:profile?.id,weight,resting,baseline,dailyBaseline,formulaExpenditure,calibrationOffset,expenditure,workouts,walking,duplicates,intake:{kcal,protein,meals:meals.length,estimated:estimated.length,complete:mealComplete},mealConfirmed,activityConfirmed,activityComplete,balance,balanceState:balance?(balance.high<0?'deficit':balance.low>0?'surplus':'uncertain'):'incomplete',target,targetDifference:target&&kcal?{low:target.kcal-kcal.high,high:target.kcal-kcal.low}:null,proteinDifference:target?.protein&&protein?{low:target.protein-protein.high,high:target.protein-protein.low}:null,sources:[...new Map([...refs([...day,...civilRecords,...runSources,...(measured&&!day.some(r=>r.id===measured.id)?[measured]:[])]),...(walking?.reference?.sources??[])].map(r=>[r.id,r])).values()],missing,assumptions};
+}
+
+const numMedian=(vals:number[]):number|null=>{
+  const s=[...vals].sort((a,b)=>a-b),n=s.length;
+  return n?(n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2):null;
+};
+
+export function evaluateExpenditureCalibration(params:{
+  today:string;
+  activeProfile?:EnergyProfile;
+  weights:Map<string,number[]>;
+  getDay:(date:string)=>DailyEnergyEstimate;
+}):EnergyCalibrationCheck{
+  const {today,activeProfile,weights,getDay}=params;
+  const to=addDays(today,-1);
+  const activeCalibration:EnergyCalibration|null=activeProfile?.calibration??null;
+
+  const evalWindow=(windowDays:28|21,requiredDays:number)=>{
+    const from=addDays(to,-(windowDays-1));
+    const weeks=windowDays/7;
+    const weeklyWeightDays=Array.from({length:weeks},(_,w)=>{
+      let cnt=0;
+      for(let i=0;i<7;i++)if((weights.get(addDays(from,w*7+i))?.length??0)>0)cnt++;
+      return cnt;
+    });
+    const days=Array.from({length:windowDays},(_,i)=>getDay(addDays(from,i)));
+    const validEstimates=days.filter(d=>{
+      if(!d.intake.complete||!d.intake.kcal||!d.activityComplete)return false;
+      const formExp=d.formulaExpenditure??d.expenditure;
+      if(!formExp)return false;
+      const minPlausible=Math.max(800,(d.resting??1200)*0.5);
+      return mid(d.intake.kcal)>=minPlausible;
+    });
+
+    const reasons:string[]=[];
+    if(!activeProfile)reasons.push('尚未填写身高、年龄等基础计算资料');
+    else if(!activeProfile.generalAdult)reasons.push('当前非一般成年健身场景，暂不生成自动校准建议');
+    if(validEstimates.length<requiredDays){
+      reasons.push(`近 ${windowDays} 天完整记录饮食与活动 ${validEstimates.length}/${requiredDays} 天，暂不生成校准建议`);
+    }
+    if(weeklyWeightDays.some(c=>c<3)){
+      reasons.push(`近 ${weeks} 周每周需至少记录 3 次体重（当前各周：${weeklyWeightDays.join(' / ')} 天）`);
+    }
+
+    // Build daily median weight points for robust Theil-Sen trend smoothing
+    const weightPoints:{t:number;kg:number}[]=[];
+    for(let i=0;i<windowDays;i++){
+      const med=numMedian(weights.get(addDays(from,i))??[]);
+      if(med!==null)weightPoints.push({t:i,kg:med});
+    }
+
+    let weightStartKg:number|null=null,weightEndKg:number|null=null,weightDeltaKg:number|null=null;
+    let slopeKgPerDay=0;
+    if(weightPoints.length>=6){
+      const slopes:number[]=[];
+      for(let i=0;i<weightPoints.length;i++){
+        for(let j=i+1;j<weightPoints.length;j++){
+          const dt=weightPoints[j].t-weightPoints[i].t;
+          if(dt>=5)slopes.push((weightPoints[j].kg-weightPoints[i].kg)/dt);
+        }
+      }
+      if(slopes.length>0){
+        slopeKgPerDay=numMedian(slopes)!;
+        const intercepts=weightPoints.map(p=>p.kg-slopeKgPerDay*p.t);
+        const intercept=numMedian(intercepts)!;
+        const startSmooth=intercept;
+        const endSmooth=intercept+slopeKgPerDay*(windowDays-1);
+        weightStartKg=Math.round(startSmooth*100)/100;
+        weightEndKg=Math.round(endSmooth*100)/100;
+        weightDeltaKg=Math.round((endSmooth-startSmooth)*100)/100;
+      }
+    }
+
+    let avgIntakeKcal:number|null=null,avgFormulaKcal:number|null=null;
+    let impliedMaintenanceKcal:number|null=null,suggestedOffsetKcal:number|null=null;
+
+    if(validEstimates.length>0&&weightDeltaKg!==null){
+      const intakeVals=validEstimates.map(d=>mid(d.intake.kcal!));
+      const formVals=validEstimates.map(d=>mid((d.formulaExpenditure??d.expenditure)!));
+      const meanIntake=intakeVals.reduce((s,v)=>s+v,0)/intakeVals.length;
+      const meanForm=formVals.reduce((s,v)=>s+v,0)/formVals.length;
+      // 1 kg tissue change ≈ 7700 kcal energy balance
+      const dailyEnergyDelta=slopeKgPerDay*7700;
+      const rawOffset=(meanIntake-meanForm)-dailyEnergyDelta;
+      avgIntakeKcal=Math.round(meanIntake);
+      avgFormulaKcal=Math.round(meanForm);
+      impliedMaintenanceKcal=Math.round(meanForm+rawOffset);
+      if(Math.abs(rawOffset)>650){
+        reasons.push('近期推算偏差超过 650 kcal/天，可能存在外食漏记或阶段性水分波动，暂不建议自动校准');
+      }else{
+        suggestedOffsetKcal=Math.max(-500,Math.min(500,Math.round(rawOffset/10)*10));
+      }
+    }
+
+    const eligible=reasons.length===0&&suggestedOffsetKcal!==null&&impliedMaintenanceKcal!==null;
+    let conclusion='';
+    if(eligible){
+      const diff=suggestedOffsetKcal!;
+      const weekLabel=windowDays===28?'4 周':'3 周';
+      if(Math.abs(diff)<30){
+        conclusion=`过去 ${weekLabel} 你的实际日均消耗约为 ${impliedMaintenanceKcal} kcal/天，与当前公式估算（约 ${avgFormulaKcal} kcal/天）基本一致（差距不足 30 kcal/天），当前公式很准。`;
+      }else{
+        conclusion=`过去 ${weekLabel} 你的实际维持消耗约为 ${impliedMaintenanceKcal} kcal/天，比当前公式估算（约 ${avgFormulaKcal} kcal/天）${diff>0?`高出约 ${diff}`:`偏低约 ${Math.abs(diff)}`} kcal/天。`;
+      }
+    }else{
+      conclusion=reasons[0]??'近期完整记录天数不足，暂不生成校准建议。';
+    }
+
+    return {
+      eligible,
+      from,
+      to,
+      windowDays,
+      validDays:validEstimates.length,
+      requiredDays,
+      weeklyWeightDays,
+      reasons,
+      weightStartKg,
+      weightEndKg,
+      weightDeltaKg,
+      avgIntakeKcal,
+      avgFormulaKcal,
+      impliedMaintenanceKcal,
+      formulaMaintenanceKcal:avgFormulaKcal,
+      suggestedOffsetKcal,
+      activeCalibration,
+      conclusion,
+    };
+  };
+
+  const w28=evalWindow(28,18);
+  if(w28.eligible)return w28;
+  const w21=evalWindow(21,15);
+  if(w21.eligible)return w21;
+  return w28;
 }

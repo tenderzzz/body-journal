@@ -125,4 +125,54 @@ final class PhoneDatabase {
       guard sqlite3_changes(db) == 1 else { throw JournalFailure("这条记录已更新，请重新打开后保存。") }
     }
   }
+  func deleteRows(_ ids: [String]) throws {
+    guard !ids.isEmpty else { return }
+    try execute("BEGIN IMMEDIATE")
+    do {
+      for id in ids {
+        try statement("DELETE FROM journal WHERE id=?", [id]) {
+          if sqlite3_step($0) != SQLITE_DONE { throw failure() }
+        }
+      }
+      try execute("COMMIT")
+    } catch {
+      try? execute("ROLLBACK")
+      throw error
+    }
+  }
+  func localStorageInfo() throws -> [String: Any] {
+    let fm = FileManager.default
+    var dbBytes = 0
+    for suffix in ["journal.sqlite", "journal.sqlite-wal", "journal.sqlite-shm"] {
+      let f = root.appendingPathComponent(suffix)
+      if let attrs = try? fm.attributesOfItem(atPath: f.path), let sz = attrs[.size] as? Int {
+        dbBytes += sz
+      }
+    }
+    var photoFiles: [[String: Any]] = []
+    if let items = try? fm.contentsOfDirectory(atPath: photos.path) {
+      for name in items {
+        guard name.range(of: "^[a-f0-9]{64}\\.(jpeg|png|webp|gif)$", options: .regularExpression) != nil else { continue }
+        let f = photos.appendingPathComponent(name)
+        let sz = (try? fm.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
+        let hash = String(name.prefix(64))
+        photoFiles.append(["name": name, "hash": hash, "bytes": sz])
+      }
+    }
+    return ["dbBytes": dbBytes, "photos": photoFiles]
+  }
+  func removePhotos(_ names: [String]) throws -> Int {
+    let fm = FileManager.default
+    var freed = 0
+    for name in names {
+      guard name.range(of: "^[a-f0-9]{64}\\.(jpeg|png|webp|gif)$", options: .regularExpression) != nil else { continue }
+      let f = photos.appendingPathComponent(name)
+      if fm.fileExists(atPath: f.path) {
+        let sz = (try? fm.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
+        try? fm.removeItem(at: f)
+        freed += sz
+      }
+    }
+    return freed
+  }
 }

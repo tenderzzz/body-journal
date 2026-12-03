@@ -11,6 +11,7 @@ import {
 } from '../../src/shared/personal-library';
 import { heads, photoSchema, type Identity } from '../../src/shared/device-sync';
 import type { ExchangeFolder } from '../../src/shared/device-exchange';
+import { parseSyncedFoodMemories } from '../../src/shared/storage-cleanup';
 import type { HealthRecord, Memory } from '../../src/shared/types';
 export const hashText = async (text: string) => createHash('sha256').update(text).digest('hex');
 function revisions(store: HealthStore): LibraryRevision[] {
@@ -167,6 +168,19 @@ export class PersonalSync {
   }
   async exchange(id: Identity, dir: ExchangeFolder, files: string[]) {
     const store = this.store;
+    let importedPeerFoods = false;
+    for (const file of files) {
+      const m = /^foods-([a-f0-9-]{36})$/.exec(file);
+      if (!m || m[1] === id.device) continue;
+      try {
+        const items = parseSyncedFoodMemories(JSON.parse(await dir.read(file)), id.archive, m[1]);
+        for (const item of items) {
+          if (store.upsertSyncedFoodMemory(item)) importedPeerFoods = true;
+        }
+      } catch {
+        /* Ignore unreadable or in-flight peer food manifests until next sync. */
+      }
+    }
     const history = store.getConfig<HistoryResult[]>('recordAnalysisHistory') ?? [];
     await exchangeHistory(id, dir, files, history, async (item) => {
       const rows = store.getConfig<HistoryResult[]>('recordAnalysisHistory') ?? [];
@@ -182,9 +196,9 @@ export class PersonalSync {
         restoreLibrary(store, data);
         store.setConfig('personalRestoreHash', next.manifest.hash);
       }
-      return;
+      return importedPeerFoods;
     }
-    if (!store.getConfig('personalMigrationConfirmed')) return;
+    if (!store.getConfig('personalMigrationConfirmed')) return importedPeerFoods;
     if (!store.getConfig('personalLibraryEnabled')) {
       let ready = false;
       for (const file of files.filter((n) => /^ready-[a-f0-9-]{36}$/.test(n))) {
@@ -227,6 +241,6 @@ export class PersonalSync {
     }
     await publishLibrary(id, data, dir, files, hashText);
     this.stamp = this.libraryStamp(store);
-    return addedOperations;
+    return addedOperations || importedPeerFoods;
   }
 }

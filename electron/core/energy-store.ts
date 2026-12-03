@@ -197,7 +197,60 @@ export class EnergyStore extends EnergyReader{
         conflict:!walking&&estimate.missing.some(reason=>reason.includes('选择步数来源')||reason.includes('步数来源已删除'))};
     });
     return {date,today,stepDate,days,balance:current.balance,balanceState:current.balanceState,activityComplete:current.activityComplete,
-      steps};
+      steps,calibration:this.calibrationCheck(now,read)};
+  }
+  applyCalibration(now=new Date()){
+    const read=this.read(),today=this.today(now),old=this.profileAt(today,read);
+    if(!old)throw new Error('请先补充能量计算资料后再采纳校准。');
+    const check=this.calibrationCheck(now,read);
+    if(!check.eligible||check.suggestedOffsetKcal===null||check.impliedMaintenanceKcal===null||check.avgIntakeKcal===null||check.avgFormulaKcal===null||check.weightStartKg===null||check.weightEndKg===null||check.weightDeltaKg===null){
+      throw new Error(check.reasons[0]??'近期记录尚不满足自动校准条件。');
+    }
+    const createdMs=Math.max(+now,(Date.parse(old.createdAt)||0)+1);
+    const stamp=new Date(createdMs).toISOString();
+    const anchor=old.baselineAnchor??this.fixedAnchor(old,today,now);
+    const next:EnergyProfile={
+      ...old,
+      id:randomUUID(),
+      createdAt:stamp,
+      effectiveDate:today,
+      age:old.age+Math.floor(Math.max(0,dateDistance(old.effectiveDate,today))/365.2425),
+      baselineAnchor:anchor,
+      calibration:{
+        offsetKcal:check.suggestedOffsetKcal,
+        from:check.from,
+        to:check.to,
+        windowDays:check.windowDays,
+        validDays:check.validDays,
+        weightStartKg:check.weightStartKg,
+        weightEndKg:check.weightEndKg,
+        weightDeltaKg:check.weightDeltaKg,
+        avgIntakeKcal:check.avgIntakeKcal,
+        avgFormulaKcal:check.avgFormulaKcal,
+        impliedExpenditureKcal:check.impliedMaintenanceKcal,
+        appliedAt:stamp,
+      },
+    };
+    this.transact(()=>{this.put('profiles',next.id,next);this.invalidate();});
+    return next;
+  }
+  resetCalibration(now=new Date()){
+    const read=this.read(),today=this.today(now),old=this.profileAt(today,read);
+    if(!old||!old.calibration)return old??null;
+    const createdMs=Math.max(+now,(Date.parse(old.createdAt)||0)+1);
+    const stamp=new Date(createdMs).toISOString();
+    const anchor=old.baselineAnchor??this.fixedAnchor(old,today,now);
+    const {calibration:_dropped,...rest}=old;
+    const next:EnergyProfile={
+      ...rest,
+      id:randomUUID(),
+      createdAt:stamp,
+      effectiveDate:today,
+      age:old.age+Math.floor(Math.max(0,dateDistance(old.effectiveDate,today))/365.2425),
+      baselineAnchor:anchor,
+    };
+    this.transact(()=>{this.put('profiles',next.id,next);this.invalidate();});
+    return next;
   }
   view(payload:unknown={},now=new Date()):EnergyView{
     const p=z.object({date:daySchema.optional(),days:z.union([z.literal(7),z.literal(30)]).default(7),mode:energyGoalSchema.optional()}).parse(payload),today=this.today(now),date=p.date??today;
@@ -206,8 +259,9 @@ export class EnergyStore extends EnergyReader{
     const selected=this.day(date,read),profile=this.profileAt(today,read),current=this.day(today,read),mode:EnergyGoal=p.mode??this.targetAt(today,read)?.mode??'maintain';
     const initialSuggestion=profile&&current.weight?initialEnergySuggestion({...profile,age:profile.age+Math.floor(Math.max(0,dateDistance(profile.effectiveDate,today))/365.2425)},current.weight,mode):null;
     const review=this.review(now,read);
+    const calibration=this.calibrationCheck(now,read);
     const suggestedUsualSteps=this.stepReference(date,read)?.steps.low;
-    return {today,sourceLabels:Object.fromEntries(selected.sources.map(s=>{const r=read.index.byId.get(s.id)??this.host.record(s.id);return [s.id,r.text.split('\n')[0]||r.analysis?.summary||'原始记录'];})),stepToday:calendarDay(now.toISOString(),this.host.getSettings().timezone),stepReports:(read.index.civil.get(date)??[]).filter(r=>r.analysis?.dailyActivity).map(r=>read.index.byId.get(r.id)!),currentTarget:this.targetAt(today,read),selected,days:Array.from({length:p.days},(_,i)=>this.day(addDays(date,i-p.days+1),read)),profiles:read.profiles,targets:read.targets,dayInput:read.inputs.get(date)??null,initialSuggestion,review,suggestedUsualSteps,trendWeeks:this.trendWeeks(date,read),proposals:this.proposals().map(p=>({...p,stale:p.status==='pending'&&(p.to!==today||p.sourceHash!==this.hash(p.from,p.to,read))})),sourceHash:this.hash(review.from,today,read)};
+    return {today,sourceLabels:Object.fromEntries(selected.sources.map(s=>{const r=read.index.byId.get(s.id)??this.host.record(s.id);return [s.id,r.text.split('\n')[0]||r.analysis?.summary||'原始记录'];})),stepToday:calendarDay(now.toISOString(),this.host.getSettings().timezone),stepReports:(read.index.civil.get(date)??[]).filter(r=>r.analysis?.dailyActivity).map(r=>read.index.byId.get(r.id)!),currentTarget:this.targetAt(today,read),selected,days:Array.from({length:p.days},(_,i)=>this.day(addDays(date,i-p.days+1),read)),profiles:read.profiles,targets:read.targets,dayInput:read.inputs.get(date)??null,initialSuggestion,review,calibration,suggestedUsualSteps,trendWeeks:this.trendWeeks(date,read),proposals:this.proposals().map(p=>({...p,stale:p.status==='pending'&&(p.to!==today||p.sourceHash!==this.hash(p.from,p.to,read))})),sourceHash:this.hash(review.from,today,read)};
   }
   chatContext(question:string,now=new Date(),read=this.read()){
     const today=this.today(now),matched=question.match(/\d{4}-\d{2}-\d{2}/)?.[0],parsed=daySchema.safeParse(matched),date=parsed.success&&parsed.data<=today?parsed.data:today;

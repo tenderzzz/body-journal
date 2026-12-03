@@ -5,6 +5,7 @@ import PhotosUI
 import Security
 import UIKit
 import UniformTypeIdentifiers
+import Vision
 import VisionKit
 
 final class JournalViewController: CAPBridgeViewController {
@@ -25,6 +26,7 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
   private let models = MobileModel()
   private var database: PhoneDatabase?
   private var pending: CAPPluginCall?
+  private var pendingMode: String = ""
   private var cachedKey: (archive: String, code: String)?
   private func db() throws -> PhoneDatabase {
     if let existing = database { return existing }
@@ -121,7 +123,7 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
       DispatchQueue.main.async { self.models.handle(method, call, presenter: self.bridge?.viewController) }
       return
     }
-    if ["pick", "camera", "choose", "scan"].contains(method) {
+    if ["pick", "camera", "choose", "scan", "ocrCamera", "ocrPick"].contains(method) {
       DispatchQueue.main.async { self.presentPicker(method, call: call) }
       return
     }
@@ -140,11 +142,29 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
       case "identity": return try identity(db)
       case "personalBackup": try db.backupPersonal(); return [:]
       case "personalGet", "personalSet":
-        guard let name = call.getString("name"), ["library", "libraryHash", "migration", "migrationCursor", "attempts", "lastSync", "analysisQueue"].contains(name) else { throw JournalFailure("历史档案项目无效。") }
+        guard let name = call.getString("name"), ["library", "libraryHash", "migration", "migrationCursor", "attempts", "lastSync", "analysisQueue", "personalFoods", "purgedRecords"].contains(name) else { throw JournalFailure("历史档案项目无效。") }
         if method == "personalGet" { return ["doc": (try db.get(name) as Any?) ?? NSNull()] }
         guard let value = call.getString("doc") else { throw JournalFailure("历史内容缺失。") }
         try db.set(name, value)
         return [:]
+      case "storageInfo": return try db.localStorageInfo()
+      case "deleteRows":
+        let ids = (call.getArray("ids") as? [String]) ?? []
+        try db.deleteRows(ids)
+        return [:]
+      case "removePhotos":
+        let names = (call.getArray("names") as? [String]) ?? []
+        return ["freedBytes": try db.removePhotos(names)]
+      case "savePhotoData":
+        guard let b64 = call.getString("jpegBase64"), let data = Data(base64Encoded: b64) else {
+          throw JournalFailure("照片内容缺失")
+        }
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let photo = JournalPhoto(hash: hash, bytes: data.count, mime: "image/jpeg")
+        try photo.verify(data)
+        let file = db.photos.appendingPathComponent(hash + ".jpeg")
+        try data.write(to: file, options: .atomic)
+        return ["photo": ["hash": hash, "bytes": data.count, "mime": "image/jpeg"]]
       case "insights": return ["doc": (try db.get("insights") as Any?) ?? NSNull()]
       case "saveInsights":
         guard let archive = call.getString("archive"), try db.get("archive") == archive,
@@ -181,22 +201,23 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
       return
     }
     pending = call
+    pendingMode = method
     let picker: UIViewController
     if method == "choose" {
       let p = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
       p.delegate = self
       picker = p
-    } else if method == "camera" {
+    } else if method == "camera" || method == "ocrCamera" {
       guard UIImagePickerController.isSourceTypeAvailable(.camera) else { failPicker("此设备无法打开相机。"); return }
       let camera = UIImagePickerController()
       camera.sourceType = .camera
       camera.delegate = self
       picker = camera
-    } else if method == "pick" {
+    } else if method == "pick" || method == "ocrPick" {
       var config = PHPickerConfiguration(photoLibrary: .shared())
       config.filter = .images
       config.selection = .ordered
-      config.selectionLimit = min(8, max(1, call.getInt("limit") ?? 8))
+      config.selectionLimit = method == "ocrPick" ? 1 : min(8, max(1, call.getInt("limit") ?? 8))
       let p = PHPickerViewController(configuration: config)
       p.delegate = self
       picker = p
@@ -230,11 +251,13 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
   private func failPicker(_ reason: String) {
     let call = pending
     pending = nil
+    pendingMode = ""
     call?.reject(reason)
   }
   private func cancelled() {
     let call = pending
     pending = nil
+    pendingMode = ""
     call?.resolve(["cancelled": true])
   }
   @objc private func cancelScan() {
@@ -312,13 +335,76 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
       return data
     }
   }
+  private static func recognizeText(from jpegData: Data) throws -> [String: Any] {
+    try autoreleasepool {
+      guard let source = CGImageSourceCreateWithData(jpegData as CFData, nil),
+        let cgImage = CGImageSourceCreateThumbnailAtIndex(
+          source, 0,
+          [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2400,
+          ] as CFDictionary)
+      else { throw JournalFailure("无法读取营养成分表照片，请重拍或换一张清晰图片。") }
+
+      let req = VNRecognizeTextRequest()
+      req.recognitionLevel = .accurate
+      req.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+      req.usesLanguageCorrection = true
+      let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+      try handler.perform([req])
+
+      let observations: [[String: Any]] = (req.results ?? []).compactMap { obs in
+        guard let top = obs.topCandidates(1).first else { return nil }
+        let box = obs.boundingBox
+        return [
+          "text": top.string,
+          "minX": Double(box.minX),
+          "topY": Double(1.0 - box.midY),
+          "height": Double(box.height),
+        ]
+      }
+
+      var previewBase64 = jpegData.base64EncodedString()
+      if let thumb = CGImageSourceCreateThumbnailAtIndex(
+        source, 0,
+        [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceThumbnailMaxPixelSize: 800,
+        ] as CFDictionary)
+      {
+        let previewData = NSMutableData()
+        if let dest = CGImageDestinationCreateWithData(
+          previewData, UTType.jpeg.identifier as CFString, 1, nil)
+        {
+          CGImageDestinationAddImage(
+            dest, thumb, [kCGImageDestinationLossyCompressionQuality: 0.78] as CFDictionary)
+          if CGImageDestinationFinalize(dest) {
+            previewBase64 = (previewData as Data).base64EncodedString()
+          }
+        }
+      }
+
+      return [
+        "observations": observations,
+        "previewUrl": "data:image/jpeg;base64," + previewBase64,
+        "jpegBase64": jpegData.base64EncodedString(),
+      ]
+    }
+  }
   func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { picker.dismiss(animated: true); cancelled() }
   func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
     picker.dismiss(animated: true)
+    let mode = pendingMode
     guard let call = pending, let image = info[.originalImage] as? UIImage else { cancelled(); return }
     pending = nil
+    pendingMode = ""
     perform(call) { [self] in
-      let data = try Self.scaledCameraJPEG(image, maxSize: 2400)
+      let data = try Self.scaledCameraJPEG(image, maxSize: 2200)
+      if mode == "ocrCamera" {
+        return try Self.recognizeText(from: data)
+      }
       let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
       let photo = JournalPhoto(hash: hash, bytes: data.count, mime: "image/jpeg")
       try photo.verify(data)
@@ -329,10 +415,28 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
   }
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
     picker.dismiss(animated: true)
+    let mode = pendingMode
     guard let call = pending else { return }
     pending = nil
+    pendingMode = ""
     if results.isEmpty {
-      call.resolve(["photos": []])
+      if mode == "ocrPick" {
+        call.resolve(["cancelled": true])
+      } else {
+        call.resolve(["photos": []])
+      }
+      return
+    }
+    if mode == "ocrPick" {
+      let provider = results[0].itemProvider
+      provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, error in
+        do {
+          guard let file = url else { throw error ?? JournalFailure("照片下载未完成") }
+          let bytes = try Self.jpeg(file, maxSize: 2400)
+          let result = try Self.recognizeText(from: bytes)
+          call.resolve(result)
+        } catch { call.reject(error.localizedDescription) }
+      }
       return
     }
     func load(_ i: Int, _ refs: [[String: Any]]) {

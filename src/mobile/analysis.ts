@@ -11,12 +11,13 @@ import { validMemory } from '../shared/stats';
 import { editedPortions } from '../shared/portions';
 import { detailOf } from '../shared/record-detail';
 import { newDeviceUUID, type PhoneRecord } from '../shared/device-sync';
-import type { HealthRecord, Analysis, Food, SetEntry } from '../shared/types';
+import type { HealthRecord, Analysis, Food, Ingredient, Memory, SetEntry } from '../shared/types';
+import { foodProductId } from '../shared/food';
 import type { PersonalLibrary } from '../shared/personal-library';
 import type { MobileModels } from './models';
 import { stamp, type Row, type PhoneJournalModel } from './journal';
 let catalogPromise: Promise<FoodCatalog> | undefined;
-function loadCatalog(): Promise<FoodCatalog> {
+export function loadCatalog(): Promise<FoodCatalog> {
   catalogPromise ??= import('../../data/foods.json').then(
     (m) => new FoodCatalog((m.default?.foods ?? (m as unknown as { foods: Food[] }).foods) as Food[]),
   );
@@ -66,13 +67,19 @@ export function healthRecord(r: PhoneRecord): HealthRecord {
     source: 'iPhone',
   };
 }
-function context(catalog: FoodCatalog, records: HealthRecord[], lib: PersonalLibrary | null, zone: string) {
+function context(
+  catalog: FoodCatalog,
+  records: HealthRecord[],
+  lib: PersonalLibrary | null,
+  zone: string,
+  extraFoods: Memory[] = [],
+) {
   const memoriesAt = (date: Date) => {
     const versions =
       lib?.revisions
         .filter((r) => r.entity === 'memory')
         .map((r) => r.doc as import('../shared/types').Memory) ?? [];
-    return (lib?.memories ?? []).flatMap((current) => {
+    const base = (lib?.memories ?? []).flatMap((current) => {
       if (current.stale) return [];
       const currentStart = Math.max(
         Date.parse(current.startsAt),
@@ -93,6 +100,23 @@ function context(catalog: FoodCatalog, records: HealthRecord[], lib: PersonalLib
         .sort((a, b) => (b.revision ?? 1) - (a.revision ?? 1))[0];
       return previous ? [previous] : [];
     });
+    if (!extraFoods.length) return base;
+    const merged = [...base];
+    for (const local of extraFoods) {
+      if (local.kind !== 'food' || !local.food || !validMemory(local, date)) continue;
+      const pid = foodProductId(local.food);
+      const idx = merged.findIndex(
+        (m) => m.id === local.id || (m.kind === 'food' && m.food && foodProductId(m.food) === pid),
+      );
+      if (idx >= 0) {
+        const oldAt = Date.parse(merged[idx].updatedAt ?? merged[idx].startsAt) || 0;
+        const newAt = Date.parse(local.updatedAt ?? local.startsAt) || 0;
+        if (newAt >= oldAt) merged[idx] = local;
+      } else {
+        merged.push(local);
+      }
+    }
+    return merged;
   };
   return {
     catalog,
@@ -127,21 +151,74 @@ export class PhoneAnalysis {
     this.pending.set(row.record.id, request);
     return request;
   }
+  async buildLocalMeal(
+    record: PhoneRecord,
+    ingredients: Ingredient[],
+    summary = '按常吃模板快速录入',
+  ): Promise<PhoneRecord> {
+    const [catalog, library, rawRows, localFoods] = await Promise.all([
+      loadCatalog(),
+      this.phone.library(),
+      this.phone.rows(),
+      this.phone.personalFoods(),
+    ]);
+    const source = healthRecord(record);
+    const records = rawRows.map((x) => healthRecord(x.record));
+    const data = context(
+      catalog,
+      [source, ...records.filter((other) => other.id !== record.id)],
+      library,
+      record.timezone,
+      localFoods,
+    );
+    const { a } = parseAnalysisOutput(
+      source,
+      {
+        summary,
+        questions: [],
+        assumptions: ['录入时直接选用常吃模板或标签并确认分量，独立保存本餐营养。'],
+        ingredients,
+      },
+      'local',
+    );
+    const { analysis, status } = finishRecordAnalysis(data, source, a, 'local', true);
+    if (status !== 'ready' || !analysis.macros || (analysis.unmatched?.length ?? 0) > 0) {
+      throw new Error('所选食材缺少完整营养资料，请核对单位后再保存。');
+    }
+    const now = new Date().toISOString();
+    const portions = editedPortions({ ...source, analysis: null }, analysis.ingredients ?? []);
+    const detail = detailOf({
+      ...source,
+      analysis,
+      userPortions: portions,
+      status: 'ready',
+      analysisPending: false,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return {
+      ...record,
+      portions,
+      detail,
+    };
+  }
   private async run(row: Row, photos: number[]) {
     const r = row.record,
       source = healthRecord(r);
     if (r.deleted || !['meal', 'training'].includes(r.kind)) throw Error('请选择一条有效餐食或训练记录。');
-    const [catalog, library, rawRows] = await Promise.all([
+    const [catalog, library, rawRows, localFoods] = await Promise.all([
       loadCatalog(),
       this.phone.library(),
       this.phone.rows(),
+      this.phone.personalFoods(),
     ]);
     const records = rawRows.map((x) => healthRecord(x.record));
     const indices = [...new Set(photos)];
     if (indices.some((i) => !Number.isInteger(i) || !r.photos[i]))
       throw Error('所选照片已变化，请重新选择。');
     const input = { ...source, attachments: indices.map((i) => source.attachments[i]) };
-    const data = context(catalog, [input, ...records.filter((other) => other.id !== r.id)], library, r.timezone);
+    const data = context(catalog, [input, ...records.filter((other) => other.id !== r.id)], library, r.timezone, localFoods);
     const { prompt } = recordPrompt(data, r.id);
     const images = [];
     for (const index of indices) {

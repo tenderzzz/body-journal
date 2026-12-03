@@ -1,9 +1,24 @@
-import {watch,existsSync,readdirSync,statSync,readFileSync,type FSWatcher} from 'node:fs';
+import {watch,existsSync,readdirSync,statSync,lstatSync,realpathSync,readFileSync,rmSync,type FSWatcher} from 'node:fs';
 import path from 'node:path';
 import type {HealthStore} from './store';
 import type {SyncItem} from '../../src/shared/types';
-import {atomicWrite} from './store';
+import {atomicWrite,safePath} from './store';
 import {readableError} from './validation';
+
+function directoryBytes(target:string):number{
+  if(!existsSync(target))return 0;
+  let total=0;
+  try{
+    const st=lstatSync(target);
+    if(st.isSymbolicLink())return 0;
+    if(st.isFile())return st.size;
+    if(!st.isDirectory())return 0;
+    for(const entry of readdirSync(target)){
+      total+=directoryBytes(path.join(target,entry));
+    }
+  }catch{}
+  return total;
+}
 
 type Entry=SyncItem&{signature:string;retryAt:number};
 export class InboxSync {
@@ -97,5 +112,93 @@ export class InboxSync {
     this.changed(imported>0);
   }
   retry(){for(const entry of this.entries.values())if(entry.state!=='imported'){entry.signature='';entry.retryAt=0;}this.request(0);}
+  inspectStorage(now=Date.now()):{inboxBytes:number;cleanableCount:number;cleanableBytes:number}{
+    const dir=this.directory||this.store.getSettings().inbox;
+    if(!dir||!existsSync(dir))return {inboxBytes:0,cleanableCount:0,cleanableBytes:0};
+    const inboxBytes=directoryBytes(dir);
+    const items=this.findCleanableItems(dir,now);
+    return {inboxBytes,cleanableCount:items.length,cleanableBytes:items.reduce((s,x)=>s+x.bytes,0)};
+  }
+  cleanProcessed(now=Date.now()):{removedFiles:number;freedBytes:number}{
+    const dir=this.directory||this.store.getSettings().inbox;
+    if(!dir||!existsSync(dir))return {removedFiles:0,freedBytes:0};
+    const rootReal=realpathSync(dir);
+    const items=this.findCleanableItems(dir,now);
+    let removedFiles=0,freedBytes=0;
+    for(const item of items){
+      try{
+        for(const target of item.targets){
+          if(!existsSync(target)||lstatSync(target).isSymbolicLink())continue;
+          if(!realpathSync(target).startsWith(rootReal+path.sep))continue;
+          rmSync(target,{recursive:true,force:true});
+        }
+        this.entries.delete(item.file);
+        removedFiles++;
+        freedBytes+=item.bytes;
+      }catch{}
+    }
+    if(removedFiles>0&&this.stateFile){
+      atomicWrite(this.stateFile,JSON.stringify({directory:dir,entries:[...this.entries.values()]}));
+      this.publish(0);
+    }
+    return {removedFiles,freedBytes};
+  }
+  private findCleanableItems(dir:string,now:number):{file:string;bytes:number;targets:string[]}[]{
+    const rootReal=realpathSync(dir);
+    const allFiles:string[]=[];
+    for(const entry of readdirSync(dir,{withFileTypes:true})){
+      if(entry.isFile()&&entry.name.endsWith('.json'))allFiles.push(entry.name);
+      if(entry.isDirectory()&&existsSync(path.join(dir,entry.name,'record.json')))allFiles.push(path.join(entry.name,'record.json'));
+    }
+    const candidates=new Map<string,{full:string;bytes:number;relAttachments:string[];isSubdir:boolean}>();
+    const referencedAttachments=new Map<string,Set<string>>();
+    for(const file of allFiles){
+      const full=path.join(dir,file);
+      let info;try{if(lstatSync(full).isSymbolicLink())continue;info=statSync(full);}catch{continue;}
+      let data:any;try{data=JSON.parse(readFileSync(full,'utf8'));}catch{continue;}
+      const isSubdir=path.dirname(file)!=='.';
+      const relAttachments:string[]=[];
+      if(!isSubdir&&Array.isArray(data?.attachments)){
+        for(const a of data.attachments){
+          if(typeof a?.path==='string'){
+            try{
+              const attFull=safePath(dir,a.path);
+              relAttachments.push(attFull);
+              const set=referencedAttachments.get(attFull)??new Set<string>();
+              set.add(file);referencedAttachments.set(attFull,set);
+            }catch{}
+          }
+        }
+      }
+      const stateEntry=this.entries.get(file);
+      const lastMs=stateEntry?Date.parse(stateEntry.lastAttempt)||info.mtimeMs:info.mtimeMs;
+      const eligibleState=!stateEntry||stateEntry.state==='imported';
+      if(!eligibleState)continue;
+      if(now-lastMs<=30*86400000)continue;
+      if(typeof data?.id!=='string'||!this.store.hasSavedOrPurgedRecord(data.id))continue;
+      candidates.set(file,{full,bytes:isSubdir?directoryBytes(path.dirname(full)):info.size,relAttachments,isSubdir});
+    }
+    const results:{file:string;bytes:number;targets:string[]}[]=[];
+    for(const [file,c] of candidates){
+      if(c.isSubdir){
+        const sub=path.dirname(c.full);
+        if(!lstatSync(sub).isSymbolicLink()&&realpathSync(sub).startsWith(rootReal+path.sep)){
+          results.push({file,bytes:c.bytes,targets:[sub]});
+        }
+      }else{
+        const targets=[c.full];
+        let bytes=c.bytes;
+        for(const att of c.relAttachments){
+          const refs=referencedAttachments.get(att);
+          if(refs&&[...refs].every(owner=>candidates.has(owner))&&existsSync(att)&&!lstatSync(att).isSymbolicLink()){
+            targets.push(att);
+            try{bytes+=statSync(att).size;}catch{}
+          }
+        }
+        results.push({file,bytes,targets});
+      }
+    }
+    return results;
+  }
   async stop(){this.closed=true;this.watcher?.close();this.watcher=undefined;if(this.timer)clearTimeout(this.timer);if(this.fallback)clearInterval(this.fallback);await this.running;}
 }

@@ -33,6 +33,19 @@ const daySchema = z.strictObject({
 });
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[012])$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const calibrationBriefSchema = z
+  .strictObject({
+    eligible: z.boolean(),
+    windowDays: count,
+    validDays: count,
+    requiredDays: count,
+    impliedMaintenanceKcal: z.number().nullable(),
+    formulaMaintenanceKcal: z.number().nullable(),
+    suggestedOffsetKcal: z.number().nullable(),
+    activeOffsetKcal: z.number().nullable(),
+    conclusion: z.string().max(1000),
+  })
+  .optional();
 const manifestSchema = z.strictObject({
   version: z.literal(1),
   archive: deviceId,
@@ -42,6 +55,7 @@ const manifestSchema = z.strictObject({
   today: date,
   civilToday: date,
   months: z.record(month, digest),
+  calibration: calibrationBriefSchema,
 });
 export type InsightDay = z.infer<typeof daySchema>;
 export type InsightManifest = z.infer<typeof manifestSchema>;

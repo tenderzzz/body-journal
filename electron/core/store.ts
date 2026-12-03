@@ -30,7 +30,8 @@ import { EnergyStore } from './energy-store';
 import {detectTrainingNotation,mergeTrainingNotation,type TrainingNotation} from './training-notation';
 import {memoryTopic,memoryRevision,memoryDependency,selectMemories,type MemoryPurpose} from './memory';
 import {createRecordIndex,queryPeriod,periodBounds,queryKind,episodeFrom,topicOf,temporalScope,sanitizeSource,memoryEvidenceSources,habitFamiliarity,RECALL_VERSION,type Episode} from './recall';
-import {beforeUpgrade,recoverSwap,writeArchive,extractArchive,isArchive,switchVault} from './archive';
+import {beforeUpgrade,recoverSwap,writeArchive,extractArchive,isArchive,isEncryptedArchive,switchVault} from './archive';
+import {mergePurgedRecords,type PurgedRecordMap,type TrashPurgePreview} from '../../src/shared/storage-cleanup';
 
 export function sha256(data:Buffer|string) { return createHash('sha256').update(data).digest('hex'); }
 export function atomicWrite(file:string,data:string|Buffer) { mkdirSync(path.dirname(file),{recursive:true,mode:0o700}); const tmp=`${file}.${randomUUID()}.tmp`; writeFileSync(tmp,data,{mode:0o600}); renameSync(tmp,file); }
@@ -176,6 +177,9 @@ export class HealthStore {
     if(e.textBase64!==undefined){const encoded=e.textBase64.replace(/\s/g,'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length%4!==0)throw new Error('记录文字编码不完整');e.text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.from(encoded,'base64'));if(e.text.length>100000)throw new Error('单条记录文字过长');}
     // A later iCloud download can change mtime; identity remains the original capture.
     const fp=sha256(JSON.stringify(recoveredTime?{...e,occurredAt:''}:e));
+    if(Object.hasOwn(this.purgedRecords(),e.id)){
+      return {record:{id:e.id,kind:e.kind,occurredAt:e.occurredAt,timezone:e.timezone,text:e.text,attachments:[],body:e.body??null,analysis:null,status:'ready',revision:1,createdAt:iso(),updatedAt:iso(),deleted:true,source},duplicate:true};
+    }
     const existing=this.db.prepare('SELECT doc,fingerprint FROM records WHERE id=?').get(e.id);
     if(existing) { if(existing.fingerprint!==fp) throw new Error('同一个记录编号包含不同内容，请用新编号补录或在应用中修改。'); return {record:parseJSON(existing.doc),duplicate:true}; }
     if(!e.text.trim()&&!e.body&&!e.attachments?.length&&!e.imageBase64) throw new Error('记录内容为空');
@@ -543,6 +547,36 @@ export class HealthStore {
     const m:Memory={...old,...p,id:old?.id??randomUUID(),versionStartsAt:old&&p.startsAt===old.startsAt?iso():p.startsAt,revision:old?memoryRevision(old)+1:1,updatedAt:iso(),supersedesRevision:old?memoryRevision(old):undefined,evidence:p.evidence??(old?.text===p.text?old?.evidence:undefined)??[{quote:p.text,origin:'user',at:iso()}],stale:false,...(old?.autoKey?{autoManaged:false}: {})}; this.db.prepare('INSERT INTO memories VALUES(?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc').run(m.id,JSON.stringify(m));this.invalidateMemoryAnswers(m.id); return m;
   }
   foodPresets(at=new Date()):FoodPreset[]{return this.memoriesAt(at).filter(m=>m.kind==='food'&&m.food&&validMemory(m,at)).map(m=>m.food!);}
+  upsertSyncedFoodMemory(incoming:Memory):boolean{
+    if(incoming.kind!=='food'||!incoming.food)return false;
+    const all=this.memories();
+    const pid=foodProductId(incoming.food);
+    const old=all.find(m=>m.id===incoming.id)??all.find(m=>m.kind==='food'&&m.food&&foodProductId(m.food)===pid);
+    const inTime=Date.parse(incoming.updatedAt??incoming.startsAt)||0;
+    const oldTime=old?(Date.parse(old.updatedAt??old.startsAt)||0):0;
+    if(old&&oldTime>=inTime&&JSON.stringify(old.food)===JSON.stringify(incoming.food)&&old.active===incoming.active)return false;
+    if(old&&oldTime>inTime)return false;
+    const safeSourceIds=(incoming.sourceIds??[]).filter(id=>!!this.db.prepare('SELECT 1 FROM records WHERE id=?').get(id));
+    const safeEvidence=(incoming.evidence??[{quote:incoming.text,origin:'user' as const,at:incoming.updatedAt??incoming.startsAt}]).map(ev=>ev.recordId&&!this.db.prepare('SELECT 1 FROM records WHERE id=?').get(ev.recordId)?{...ev,recordId:undefined,recordRevision:undefined}:ev);
+    const merged:Memory={
+      ...old,
+      ...incoming,
+      id:old?.id??incoming.id,
+      sourceIds:safeSourceIds,
+      sourceMessageIds:(incoming.sourceMessageIds??[]).filter(id=>!!this.db.prepare('SELECT 1 FROM messages WHERE id=?').get(id)),
+      evidence:safeEvidence,
+      revision:old?Math.max(memoryRevision(old)+1,incoming.revision??1):(incoming.revision??1),
+      updatedAt:incoming.updatedAt??iso(),
+      stale:false,
+    };
+    memoryInputSchema.parse(merged);
+    this.transaction(()=>{
+      if(old)this.db.prepare('INSERT INTO revisions(entity,id,doc,at) VALUES(?,?,?,?)').run('memory',old.id,JSON.stringify(old),iso());
+      this.db.prepare('INSERT INTO memories VALUES(?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc').run(merged.id,JSON.stringify(merged));
+    });
+    this.invalidateMemoryAnswers(merged.id);
+    return true;
+  }
   dishDefinitions():DishDefinition[]{return this.getConfig<DishDefinition[]>('dishDefinitions')??[];}
   commonDishes(at?:Date):CommonDish[]{
     const records=this.records().filter(r=>r.kind==='meal'&&(!at||Date.parse(r.occurredAt)<=+at));
@@ -1063,13 +1097,249 @@ export class HealthStore {
     for(const r of this.records(true)) { for(const a of r.attachments) { const data=readFileSync(safePath(this.root,a.file)); files.push({path:a.file,sha256:sha256(data),base64:data.toString('base64')}); } const raw=`raw/${r.id}.json`; if(existsSync(safePath(this.root,raw))) {const data=readFileSync(safePath(this.root,raw));files.push({path:raw,sha256:sha256(data),base64:data.toString('base64')});} }
     return {format:'bodyjournal-backup',version:this.energy?(Number(this.db.prepare('PRAGMA user_version').get()?.user_version)===2?2:Number(this.db.prepare('PRAGMA user_version').get()?.user_version)>=4?4:3):1,createdAt:iso(),coachProfile:this.coachProfile(),exerciseAliases:this.exerciseAliases(),exerciseRules:this.exerciseRules(),ignoredFoodCandidates:this.ignoredFoodCandidates(),settings:this.getSettings(),dishDefinitions:this.dishDefinitions(),tables,files,energy:this.energy?.export()};
   }
-  backup(file:string) { writeArchive(this.db,this.root,file); }
-  restoreFile(file:string) {
+  backup(file:string,password?:string) { writeArchive(this.db,this.root,file,password); }
+  restoreFile(file:string,password?:string) {
+    if(isEncryptedArchive(file)){
+      return this.restoreStaged(stage=>extractArchive(file,stage,password));
+    }
     if(!isArchive(file)){
       if(statSync(file).size>512*1024*1024)throw new Error('旧 JSON 备份超过支持的 512 MB，请使用 v5 完整备份。');
       return this.restore(JSON.parse(readFileSync(file,'utf8')));
     }
     return this.restoreStaged(stage=>extractArchive(file,stage));
+  }
+  purgedRecords():PurgedRecordMap{
+    return this.getConfig<PurgedRecordMap>('purgedRecords')??{};
+  }
+  hasSavedOrPurgedRecord(id:string):boolean{
+    if(Object.hasOwn(this.purgedRecords(),id))return true;
+    const row=this.db.prepare('SELECT doc FROM records WHERE id=?').get(id);
+    if(!row)return false;
+    const r=parseJSON<HealthRecord>(row.doc);
+    return r.attachments.every(a=>existsSync(safePath(this.root,a.file)));
+  }
+  private collectVaultPhotoStats(){
+    const allRecords=this.records(true);
+    const activeIds=new Set(allRecords.filter(r=>!r.deleted).map(r=>r.id));
+    const deletedIds=new Set(allRecords.filter(r=>r.deleted).map(r=>r.id));
+    const keptFiles=new Set<string>();
+    for(const r of allRecords){
+      if(!r.deleted)for(const a of r.attachments)keptFiles.add(a.file);
+    }
+    for(const row of this.db.prepare("SELECT id,doc FROM revisions WHERE entity='record'").iterate()){
+      const recId=String(row.id);
+      if(deletedIds.has(recId)||!activeIds.has(recId))continue;
+      const rev=parseJSON<HealthRecord>(row.doc);
+      for(const a of rev.attachments??[])keptFiles.add(a.file);
+    }
+    let dbBytes=0;
+    for(const suffix of ['health.sqlite','health.sqlite-wal','health.sqlite-shm']){
+      const f=path.join(this.root,suffix);
+      if(existsSync(f))try{dbBytes+=statSync(f).size;}catch{}
+    }
+    let photoBytes=0,photoCount=0,orphanPhotoCount=0,reclaimableBytes=0;
+    const orphanTargets:string[]=[];
+    const attRoot=path.join(this.root,'attachments');
+    if(existsSync(attRoot)){
+      for(const sub of readdirSync(attRoot,{withFileTypes:true})){
+        if(!sub.isDirectory())continue;
+        const subDir=path.join(attRoot,sub.name);
+        if(lstatSync(subDir).isSymbolicLink())continue;
+        for(const entry of readdirSync(subDir,{withFileTypes:true})){
+          if(!entry.isFile())continue;
+          const full=path.join(subDir,entry.name);
+          if(lstatSync(full).isSymbolicLink())continue;
+          const rel=`attachments/${sub.name}/${entry.name}`;
+          const sz=statSync(full).size;
+          photoCount++;photoBytes+=sz;
+          if(!keptFiles.has(rel)){
+            orphanPhotoCount++;reclaimableBytes+=sz;orphanTargets.push(full);
+          }
+        }
+      }
+    }
+    const rawRoot=path.join(this.root,'raw');
+    if(existsSync(rawRoot)){
+      for(const id of deletedIds){
+        const rf=path.join(rawRoot,`${id}.json`);
+        if(existsSync(rf)&&!lstatSync(rf).isSymbolicLink()){
+          try{reclaimableBytes+=statSync(rf).size;}catch{}
+        }
+      }
+    }
+    return {dbBytes,photoBytes,photoCount,trashRecordCount:deletedIds.size,orphanPhotoCount,reclaimableBytes,deletedIds,orphanTargets};
+  }
+  localStorageStats(){
+    const s=this.collectVaultPhotoStats();
+    return {
+      dbBytes:s.dbBytes,
+      photoBytes:s.photoBytes,
+      photoCount:s.photoCount,
+      trashRecordCount:s.trashRecordCount,
+      trashOrphanPhotoCount:s.orphanPhotoCount,
+      trashReclaimableBytes:s.reclaimableBytes,
+    };
+  }
+  previewTrashPurge():TrashPurgePreview{
+    const s=this.collectVaultPhotoStats();
+    return {
+      recordCount:s.trashRecordCount,
+      orphanPhotoCount:s.orphanPhotoCount,
+      reclaimableBytes:s.reclaimableBytes,
+    };
+  }
+  purgeDeletedRecords(onlyIds?:string[]):{purgedIds:string[];removedPhotos:number;freedBytes:number}{
+    const allRecords=this.records(true);
+    const byId=new Map(allRecords.map(r=>[r.id,r]));
+    const targetIds=onlyIds
+      ? onlyIds.filter(id=>{const r=byId.get(id);return !r||r.deleted;})
+      : allRecords.filter(r=>r.deleted).map(r=>r.id);
+    const purgedSet=new Set(targetIds);
+    const nowAt=iso();
+    const incomingPurged:PurgedRecordMap={};
+    for(const id of purgedSet){
+      const rep=this.deviceRecords.get(id);
+      const ops=rep?.ops.map(o=>o.id)??[];
+      incomingPurged[id]={at:nowAt,...(ops.length?{ops}:{})};
+    }
+
+    let freedBytes=0,removedPhotos=0;
+    if(purgedSet.size>0){
+      this.transaction(()=>{
+        const {merged}=mergePurgedRecords(this.purgedRecords(),incomingPurged);
+        this.setConfig('purgedRecords',merged);
+        const delRecord=this.db.prepare('DELETE FROM records WHERE id=?');
+        const delReplica=this.db.prepare('DELETE FROM device_records WHERE id=?');
+        const delRevisions=this.db.prepare("DELETE FROM revisions WHERE entity='record' AND id=?");
+        const delEpisodes=this.db.prepare("DELETE FROM memory_episodes WHERE json_extract(doc,'$.recordId')=?");
+        for(const id of purgedSet){
+          delRecord.run(id);
+          delReplica.run(id);
+          delRevisions.run(id);
+          delEpisodes.run(id);
+        }
+        // Clean references in memories so validateRestored() always passes
+        for(const m of this.memories()){
+          const hadSource=m.sourceIds.some(id=>purgedSet.has(id));
+          const hadEvidence=m.evidence?.some(ev=>ev.recordId&&purgedSet.has(ev.recordId))??false;
+          if(!hadSource&&!hadEvidence)continue;
+          const nextSources=m.sourceIds.filter(id=>!purgedSet.has(id));
+          if(m.autoManaged&&m.kind==='habit'&&nextSources.length===0){
+            this.db.prepare('DELETE FROM memories WHERE id=?').run(m.id);
+            this.db.prepare("DELETE FROM revisions WHERE entity='memory' AND id=?").run(m.id);
+            continue;
+          }
+          const nextEvidence=(m.evidence??[]).map(ev=>ev.recordId&&purgedSet.has(ev.recordId)?{...ev,recordId:undefined,recordRevision:undefined}:ev);
+          const updatedMem:Memory={...m,sourceIds:nextSources,evidence:nextEvidence.length?nextEvidence:[{quote:m.text,origin:'user',at:nowAt}]};
+          this.db.prepare('UPDATE memories SET doc=? WHERE id=?').run(JSON.stringify(updatedMem),m.id);
+        }
+        // Clean references in messages
+        for(const msg of this.messages()){
+          if(!msg.sources.some(s=>purgedSet.has(s.id)))continue;
+          const updatedMsg:Message={...msg,sources:msg.sources.filter(s=>!purgedSet.has(s.id))};
+          this.putMessage(updatedMsg);
+        }
+        // Clean dishDefinitions
+        const defs=this.dishDefinitions();
+        if(defs.some(d=>d.recordIds.some(id=>purgedSet.has(id)))){
+          const nextDefs=defs.flatMap(d=>{
+            const recordIds=d.recordIds.filter(id=>!purgedSet.has(id));
+            if(!recordIds.length)return [];
+            const recordKeys=d.recordKeys?Object.fromEntries(Object.entries(d.recordKeys).filter(([k])=>!purgedSet.has(k))):undefined;
+            return [{...d,recordIds,...(recordKeys?{recordKeys}: {})}];
+          });
+          this.setConfig('dishDefinitions',nextDefs);
+        }
+        // Clean recordAnalysisHistory
+        const hist=this.getConfig<HistoryResult[]>('recordAnalysisHistory');
+        if(hist?.some(h=>purgedSet.has(h.record))){
+          this.setConfig('recordAnalysisHistory',hist.filter(h=>!purgedSet.has(h.record)));
+        }
+        // Clean dayMigrationReport
+        const mig=this.getConfig<{version:string;at:string;moved:{id:string;from:string;to:string}[];reviewDays:{date:string;reasons:string[]}[]}>('dayMigrationReport');
+        if(mig?.moved?.some(x=>purgedSet.has(x.id))){
+          this.setConfig('dayMigrationReport',{...mig,moved:mig.moved.filter(x=>!purgedSet.has(x.id))});
+        }
+        // Clean energy_days source references
+        for(const row of this.db.prepare('SELECT id,doc FROM energy_days').all()){
+          const d=parseJSON<any>(row.doc);
+          const filterRefs=(arr?:{id:string;revision:number}[])=>arr?.filter(x=>!purgedSet.has(x.id));
+          const changed=
+            (d.stepSourceId&&purgedSet.has(d.stepSourceId))||
+            d.excludedWorkoutIds?.some((id:string)=>purgedSet.has(id))||
+            d.distinctWorkoutPairs?.some((p:[string,string])=>purgedSet.has(p[0])||purgedSet.has(p[1]))||
+            d.mealSources?.some((x:{id:string})=>purgedSet.has(x.id))||
+            d.activitySources?.some((x:{id:string})=>purgedSet.has(x.id))||
+            d.stepSources?.some((x:{id:string})=>purgedSet.has(x.id));
+          if(!changed)continue;
+          const nextDay={
+            ...d,
+            stepSourceId:d.stepSourceId&&purgedSet.has(d.stepSourceId)?undefined:d.stepSourceId,
+            excludedWorkoutIds:d.excludedWorkoutIds?.filter((id:string)=>!purgedSet.has(id)),
+            distinctWorkoutPairs:d.distinctWorkoutPairs?.filter((p:[string,string])=>!purgedSet.has(p[0])&&!purgedSet.has(p[1])),
+            mealSources:filterRefs(d.mealSources)??[],
+            activitySources:filterRefs(d.activitySources)??[],
+            stepSources:filterRefs(d.stepSources),
+          };
+          this.db.prepare('UPDATE energy_days SET doc=? WHERE id=?').run(JSON.stringify(nextDay),String(row.id));
+        }
+      });
+    }
+
+    // Remove deleted record files & any unreferenced orphan photos on disk
+    for(const id of purgedSet){
+      const rawFile=path.join(this.root,'raw',`${id}.json`);
+      if(existsSync(rawFile)&&!lstatSync(rawFile).isSymbolicLink()){
+        try{freedBytes+=statSync(rawFile).size;rmSync(rawFile,{force:true});}catch{}
+      }
+      const attDir=path.join(this.root,'attachments',id);
+      if(existsSync(attDir)&&!lstatSync(attDir).isSymbolicLink()){
+        try{
+          for(const entry of readdirSync(attDir,{withFileTypes:true})){
+            if(entry.isFile()){
+              const full=path.join(attDir,entry.name);
+              freedBytes+=statSync(full).size;removedPhotos++;
+            }
+          }
+          rmSync(attDir,{recursive:true,force:true});
+        }catch{}
+      }
+    }
+    if(!onlyIds){
+      const post=this.collectVaultPhotoStats();
+      for(const orphan of post.orphanTargets){
+        try{
+          freedBytes+=statSync(orphan).size;removedPhotos++;
+          rmSync(orphan,{force:true});
+          const parent=path.dirname(orphan);
+          if(existsSync(parent)&&readdirSync(parent).length===0)rmSync(parent,{recursive:true,force:true});
+        }catch{}
+      }
+    }
+
+    // Prune personalUploadedPhotos cache so deleted hashes are not cached as uploaded
+    const activeHashes=this.activePhotoHashes();
+    const uploadedCfg=this.getConfig<{archive:string;hashes:string[]}>('personalUploadedPhotos');
+    if(uploadedCfg?.hashes?.some(h=>!activeHashes.has(h))){
+      this.setConfig('personalUploadedPhotos',{archive:uploadedCfg.archive,hashes:uploadedCfg.hashes.filter(h=>activeHashes.has(h))});
+    }
+
+    if(purgedSet.size>0){
+      this.energy?.invalidate();
+      this.refreshAutomaticMemories();
+    }
+    return {purgedIds:[...purgedSet],removedPhotos,freedBytes};
+  }
+  activePhotoHashes():Set<string>{
+    const hashes=new Set<string>();
+    for(const r of this.records(true)){
+      for(const a of r.attachments)hashes.add(a.sha256);
+    }
+    for(const row of this.db.prepare("SELECT id,doc FROM revisions WHERE entity='record'").iterate()){
+      const rev=parseJSON<HealthRecord>(row.doc);
+      for(const a of rev.attachments??[])hashes.add(a.sha256);
+    }
+    return hashes;
   }
   restore(bundle:unknown) {
     return this.restoreStaged(stage=>{

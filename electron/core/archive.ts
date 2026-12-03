@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { openSync, closeSync, readSync, writeSync, fsyncSync, mkdirSync, existsSync, statSync, lstatSync, realpathSync, renameSync, rmSync, readFileSync, writeFileSync, copyFileSync, statfsSync, chmodSync } from 'node:fs';
 import path from 'node:path';
 
@@ -52,6 +52,98 @@ function *vaultFiles(db:DatabaseSync,root:string):Generator<{relative:string;exp
     if(existsSync(safeFile(root,raw)))yield {relative:raw};
   }
 }
+const ENC_MAGIC=Buffer.from('BJENC1\0\0','utf8');
+function writeAll(fd:number,data:Buffer){let offset=0;while(offset<data.length)offset+=writeSync(fd,data,offset,data.length-offset);}
+function readExact(fd:number,length:number,position:number):Buffer{
+  const out=Buffer.alloc(length);let offset=0;
+  while(offset<length){
+    const n=readSync(fd,out,offset,length-offset,position+offset);
+    if(n<=0)throw new Error('备份文件不完整或已损坏');
+    offset+=n;
+  }
+  return out;
+}
+function deriveArchiveKey(password:string,salt:Buffer):Buffer{
+  const normalized=password.normalize('NFKC');
+  if(!normalized.trim())throw new Error('请输入有效的备份密码');
+  return scryptSync(normalized,salt,32,{N:32768,r:8,p:1,maxmem:64*1024*1024});
+}
+function chunkIv(prefix:Buffer,seq:number):Buffer{
+  const iv=Buffer.alloc(12);prefix.copy(iv,0,0,8);iv.writeUInt32BE(seq>>>0,8);return iv;
+}
+export function isEncryptedArchive(file:string){
+  if(!existsSync(file))return false;
+  const info=statSync(file);if(!info.isFile()||info.size<ENC_MAGIC.length)return false;
+  const fd=openSync(file,'r'),header=Buffer.alloc(ENC_MAGIC.length);
+  try{const n=readSync(fd,header,0,header.length,0);return n===header.length&&header.equals(ENC_MAGIC);}finally{closeSync(fd);}
+}
+function encryptArchiveFile(plainFile:string,destTmp:string,password:string){
+  const salt=randomBytes(16),noncePrefix=randomBytes(8),key=deriveArchiveKey(password,salt);
+  const totalSize=statSync(plainFile).size;
+  const inFd=openSync(plainFile,'r'),outFd=openSync(destTmp,'wx',0o600);
+  const readBuf=Buffer.alloc(CHUNK_SIZE),frameHead=Buffer.alloc(5);
+  try{
+    writeAll(outFd,Buffer.concat([ENC_MAGIC,salt,noncePrefix]));
+    let processed=0,seq=0;
+    do{
+      const toRead=Math.min(CHUNK_SIZE,totalSize-processed);
+      const plain=toRead>0?readExact(inFd,toRead,processed):Buffer.alloc(0);
+      processed+=plain.length;
+      const isFinal=processed>=totalSize?1:0;
+      frameHead[0]=isFinal;frameHead.writeUInt32BE(plain.length,1);
+      const cipher=createCipheriv('aes-256-gcm',key,chunkIv(noncePrefix,seq));
+      cipher.setAAD(Buffer.from(`bodyjournal-backup-enc-v1:${seq}:${isFinal}:${plain.length}`));
+      const encrypted=Buffer.concat([cipher.update(plain),cipher.final()]);
+      const tag=cipher.getAuthTag();
+      writeAll(outFd,frameHead);
+      if(encrypted.length)writeAll(outFd,encrypted);
+      writeAll(outFd,tag);
+      seq++;
+    }while(processed<totalSize);
+    fsyncSync(outFd);
+  }finally{
+    key.fill(0);
+    closeSync(inFd);closeSync(outFd);
+  }
+}
+function decryptArchiveStream(encFile:string,password:string,onChunk?:(plain:Buffer)=>void){
+  if(!password||!password.normalize('NFKC').trim())throw new Error('此备份受密码保护，请输入备份密码后再恢复。');
+  const totalSize=statSync(encFile).size;
+  if(totalSize<32+21)throw new Error('备份密码不正确，或备份文件已损坏。现有档案未受影响。');
+  const fd=openSync(encFile,'r');
+  let key:Buffer|undefined;
+  try{
+    const header=readExact(fd,32,0);
+    if(!header.subarray(0,8).equals(ENC_MAGIC))throw new Error('备份格式不支持，请检查应用版本');
+    const salt=header.subarray(8,24),noncePrefix=header.subarray(24,32);
+    key=deriveArchiveKey(password,salt);
+    let pos=32,seq=0,sawFinal=false;
+    while(pos<totalSize){
+      if(sawFinal||pos+5+16>totalSize)throw new Error('bad-frame');
+      const frameHead=readExact(fd,5,pos);
+      const isFinal=frameHead[0],plainLen=frameHead.readUInt32BE(1);
+      if((isFinal!==0&&isFinal!==1)||plainLen>CHUNK_SIZE||pos+5+plainLen+16>totalSize)throw new Error('bad-frame');
+      if(isFinal===1&&pos+5+plainLen+16!==totalSize)throw new Error('bad-frame');
+      const ciphertext=plainLen>0?readExact(fd,plainLen,pos+5):Buffer.alloc(0);
+      const tag=readExact(fd,16,pos+5+plainLen);
+      const decipher=createDecipheriv('aes-256-gcm',key,chunkIv(noncePrefix,seq));
+      decipher.setAAD(Buffer.from(`bodyjournal-backup-enc-v1:${seq}:${isFinal}:${plainLen}`));
+      decipher.setAuthTag(tag);
+      const plain=Buffer.concat([decipher.update(ciphertext),decipher.final()]);
+      if(plain.length)onChunk?.(plain);
+      if(isFinal===1)sawFinal=true;
+      pos+=5+plainLen+16;seq++;
+    }
+    if(!sawFinal)throw new Error('bad-frame');
+  }catch(e){
+    if(e instanceof Error&&(e.message.includes('请输入')||e.message.includes('格式不支持')))throw e;
+    throw new Error('备份密码不正确，或备份文件已损坏。现有档案未受影响。');
+  }finally{
+    key?.fill(0);
+    closeSync(fd);
+  }
+}
+
 export function ensureSpace(dir:string,bytes:number){
   const fs=statfsSync(dir);
   if(Number(fs.bavail)*Number(fs.bsize)<bytes+64*1024*1024)throw new Error('磁盘空间不足，档案尚未切换。请释放空间后重试。');
@@ -63,9 +155,10 @@ export function isArchive(file:string){
 }
 
 /** Bounded memory: at most one row and one 1 MiB file chunk at a time. */
-export function writeArchive(db:DatabaseSync,root:string,destination:string){
+export function writeArchive(db:DatabaseSync,root:string,destination:string,password?:string){
   mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
   const tmp=destination+'.'+randomUUID()+'.tmp';
+  const encTmp=password?.trim()?destination+'.'+randomUUID()+'.enc.tmp':undefined;
   const archive=new DatabaseSync(tmp);chmodSync(tmp,0o600);
   const manifest=createHash('sha256');
   let inReadTransaction=false;
@@ -80,8 +173,8 @@ export function writeArchive(db:DatabaseSync,root:string,destination:string){
     meta.run('databaseVersion',String(db.prepare('PRAGMA user_version').get()!.user_version));
     meta.run('createdAt',new Date().toISOString());
     if(!db.isTransaction){db.exec('BEGIN');inReadTransaction=true;}
-    let estimated=statSync(path.join(root,'health.sqlite')).size*2;
-    for(const entry of vaultFiles(db,root))estimated+=statSync(safeFile(root,entry.relative)).size*1.1;
+    let estimated=statSync(path.join(root,'health.sqlite')).size*(encTmp?3:2);
+    for(const entry of vaultFiles(db,root))estimated+=statSync(safeFile(root,entry.relative)).size*(encTmp?2.2:1.1);
     ensureSpace(path.dirname(destination),estimated);
     archive.exec('BEGIN');
     const insert=archive.prepare('INSERT INTO rows(table_name,json,sha256) VALUES(?,?,?)');
@@ -114,9 +207,16 @@ export function writeArchive(db:DatabaseSync,root:string,destination:string){
     if(archive.prepare('PRAGMA integrity_check').get()!.integrity_check!=='ok')throw new Error('备份数据库完整性校验失败');
     archive.close();
     verifyArchive(tmp);
-    const fd=openSync(tmp,'r');try{fsyncSync(fd);}finally{closeSync(fd);}
-    renameSync(tmp,destination);syncDirectory(path.dirname(destination));
-  }catch(e){try{archive.close();}catch{}rmSync(tmp,{force:true});throw e;}
+    if(encTmp){
+      encryptArchiveFile(tmp,encTmp,password!);
+      rmSync(tmp,{force:true});
+      decryptArchiveStream(encTmp,password!);
+      renameSync(encTmp,destination);syncDirectory(path.dirname(destination));
+    }else{
+      const fd=openSync(tmp,'r');try{fsyncSync(fd);}finally{closeSync(fd);}
+      renameSync(tmp,destination);syncDirectory(path.dirname(destination));
+    }
+  }catch(e){try{archive.close();}catch{}rmSync(tmp,{force:true});if(encTmp)rmSync(encTmp,{force:true});throw e;}
   finally{if(inReadTransaction)db.exec('COMMIT');}
 }
 
@@ -152,23 +252,42 @@ function visitArchive(file:string,onRow?:(table:string,row:Record<string,any>)=>
     return Number(get('databaseVersion'));
   }finally{db.close();}
 }
-export function verifyArchive(file:string){return visitArchive(file);}
-export function extractArchive(file:string,stage:string){
-  mkdirSync(stage,{recursive:true,mode:0o700});ensureSpace(stage,statSync(file).size*1.2);
-  const db=new DatabaseSync(path.join(stage,'health.sqlite'));
+export function verifyArchive(file:string,password?:string){
+  if(isEncryptedArchive(file)){
+    const decTmp=file+'.verify-'+randomUUID()+'.tmp';
+    try{
+      const outFd=openSync(decTmp,'wx',0o600);
+      try{decryptArchiveStream(file,password??'',plain=>writeAll(outFd,plain));fsyncSync(outFd);}finally{closeSync(outFd);}
+      return visitArchive(decTmp);
+    }finally{rmSync(decTmp,{force:true});}
+  }
+  return visitArchive(file);
+}
+export function extractArchive(file:string,stage:string,password?:string){
+  mkdirSync(stage,{recursive:true,mode:0o700});ensureSpace(stage,statSync(file).size*(isEncryptedArchive(file)?2.4:1.2));
+  let plainArchive=file,decTmp:string|undefined;
   try{
-    for(const [table,columns] of Object.entries(VAULT_TABLES))db.exec(`CREATE TABLE ${table}(${columns})`);
-    db.exec('BEGIN');
-    const version=visitArchive(file,(table,row)=>{
-      const keys=Object.keys(row),allowed=db.prepare(`PRAGMA table_info(${table})`).all().map(c=>String(c.name));
-      if(keys.some(k=>!allowed.includes(k)))throw new Error('备份数据表包含未知字段');
-      db.prepare(`INSERT INTO ${table}(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>row[k]));
-    },(relative,chunks)=>{
-      const full=safeFile(stage,relative);mkdirSync(path.dirname(full),{recursive:true,mode:0o700});
-      const fd=openSync(full,'wx',0o600);try{for(const bytes of chunks){let offset=0;while(offset<bytes.length)offset+=writeSync(fd,bytes,offset,bytes.length-offset);}fsyncSync(fd);}finally{closeSync(fd);}
-    });
-    db.exec(`PRAGMA user_version=${version}; COMMIT;`);
-  }finally{db.close();}
+    if(isEncryptedArchive(file)){
+      decTmp=path.join(stage,'.decrypted-'+randomUUID()+'.tmp');
+      const outFd=openSync(decTmp,'wx',0o600);
+      try{decryptArchiveStream(file,password??'',plain=>writeAll(outFd,plain));fsyncSync(outFd);}finally{closeSync(outFd);}
+      plainArchive=decTmp;
+    }
+    const db=new DatabaseSync(path.join(stage,'health.sqlite'));
+    try{
+      for(const [table,columns] of Object.entries(VAULT_TABLES))db.exec(`CREATE TABLE ${table}(${columns})`);
+      db.exec('BEGIN');
+      const version=visitArchive(plainArchive,(table,row)=>{
+        const keys=Object.keys(row),allowed=db.prepare(`PRAGMA table_info(${table})`).all().map(c=>String(c.name));
+        if(keys.some(k=>!allowed.includes(k)))throw new Error('备份数据表包含未知字段');
+        db.prepare(`INSERT INTO ${table}(${keys.join(',')}) VALUES(${keys.map(()=>'?').join(',')})`).run(...keys.map(k=>row[k]));
+      },(relative,chunks)=>{
+        const full=safeFile(stage,relative);mkdirSync(path.dirname(full),{recursive:true,mode:0o700});
+        const fd=openSync(full,'wx',0o600);try{for(const bytes of chunks){writeAll(fd,bytes);}fsyncSync(fd);}finally{closeSync(fd);}
+      });
+      db.exec(`PRAGMA user_version=${version}; COMMIT;`);
+    }finally{db.close();}
+  }finally{if(decTmp)rmSync(decTmp,{force:true});}
 }
 
 /** Preserve the old database format before HealthStore performs its first write. */
