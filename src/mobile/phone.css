@@ -139,13 +139,6 @@ summary:focus-visible {
   border: 0;
   color: #30584f;
 }
-.phone .day-nav input {
-  background: none;
-  width: auto;
-  border: 0;
-  font-weight: 650;
-  text-align: center;
-}
 .entry {
   width: 100%;
   border: 0;
@@ -296,39 +289,20 @@ summary:focus-visible {
   margin-top: 7px;
   font-size: 16px;
 }
-/* The visible border belongs to a normal block. iOS can size native date controls independently of their CSS box. */
+/* A visible value follows the text grid. The full-size native control opens the system picker. */
 .phone .record-date-field {
-  display: flex;
+  position: relative;
+  display: grid;
   align-items: center;
-  min-height: 44px;
-  padding: 0 10px;
+  min-height: max(44px, 2.75em);
+  padding: 0 12px;
 }
-.phone .record-date-field input:is([type='datetime-local'], [type='date'], [type='time']) {
-  -webkit-appearance: none;
-  appearance: none;
-  flex: 1 1 0;
-  min-height: 42px;
-  width: 0;
-  min-width: 0;
-  max-width: 100%;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  text-align: start;
+.phone .date-field-value { display: block; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.phone .record-date-field input {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0;
+  margin: 0; padding: 0; border: 0; opacity: 0; cursor: pointer;
 }
-.record-date-field input::-webkit-date-and-time-value {
-  text-align: start;
-  margin: 0;
-}
-.record-date-field:focus-within {
-  outline: 3px solid #157b91;
-  outline-offset: 3px;
-}
-.record-date-field input:focus-visible {
-  outline: none;
-}
+.record-date-field:focus-within { outline: 2px solid var(--journal-accent); outline-offset: 2px; }
 .phone input[type='range'] {
   display: block;
   width: 100%;
@@ -353,12 +327,6 @@ summary:focus-visible {
   background: #e8f1ee;
   border-color: #548474;
   font-weight: 650;
-}
-.phone .day-nav input[type='date'] {
-  width: auto;
-  margin: 0;
-  background: none;
-  border: 0;
 }
 .phone input[type='checkbox'],
 .phone input[type='radio'] {
@@ -707,11 +675,9 @@ summary:focus-visible {
 .timeline .period-control { margin: 8px 0; }
 .phone .day-nav { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; margin: 8px 0 10px; }
 .phone .day-nav button { width: 44px; }
-.phone .day-nav input[type=date] {
-  appearance: none; -webkit-appearance: none; min-height: 44px; width: 100%;
-  padding: 0; margin: 0; background: transparent; border: 0; color: var(--journal-ink); text-align: center;
+.phone .day-nav .record-date-field {
+  margin: 0; padding: 0 4px; border: 0; background: transparent; text-align: center; font-weight: 600;
 }
-.day-nav input::-webkit-date-and-time-value { text-align: center; }
 .entry > svg { flex: none; color: var(--journal-secondary); width: 14px; }
 .entry small { color: var(--journal-secondary); font-size: 12px; }
 .phone-tabs { z-index: 4; }

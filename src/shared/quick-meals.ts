@@ -1,15 +1,20 @@
+import { organizeDishFoods } from './dish-foods';
+import { validMemory } from './stats';
 import type { FoodCatalog } from '../../electron/core/nutrition';
 import {
   applyFoodPreset,
   FOOD_UNIT_NAMES,
+  foodServingLabel,
   ingredientAmount,
   labelBasisOf,
 } from './food';
-import type { CommonDish, FoodPreset, HealthRecord, Ingredient, Macro, Range } from './types';
+import type { CommonDish, FoodPreset, HealthRecord, Ingredient, Macro, Memory, Range } from './types';
 
 export const QUICK_MEAL_RATIOS = [0.5, 0.75, 1, 1.25, 1.5] as const;
 
 export type QuickMealOption = {
+  kind: 'dish' | 'food';
+  serving?: string;
   id: string;
   name: string;
   brand?: string;
@@ -121,10 +126,12 @@ export function formatIngredientPortion(item: Ingredient): string {
 
 export function buildQuickMealOptions(params: {
   dishes: CommonDish[];
+  memories?: Memory[];
   records?: HealthRecord[];
   catalog: FoodCatalog;
 }): QuickMealOption[] {
-  const { dishes, records = [], catalog } = params;
+  const { dishes, memories = [], records = [], catalog } = params;
+  const activeDishes = dishes.filter(dish => dish.active);
   const byId = new Map(records.map(record => [record.id, record]));
   const uses = new Map<string, Set<string>>();
   function ready(record: HealthRecord) {
@@ -141,7 +148,7 @@ export function buildQuickMealOptions(params: {
       uses.set(source, ids);
     }
   }
-  return dishes.filter(dish => dish.active).map(dish => {
+  const meals = activeDishes.map((dish): QuickMealOption => {
     const id = 'dish:' + dish.id;
     const latest = byId.get(dish.latestRecordId);
     // A synced template is usable offline. If its local revision is pending, use a ready member of the same dish.
@@ -152,11 +159,24 @@ export function buildQuickMealOptions(params: {
     const ingredients = (recipe ?? []).filter(item => !item.excludedFromTotal && item.consumedFraction?.high !== 0)
       .map(normalizeTemplateIngredient);
     const calc = ingredients.length ? catalog.calculate(ingredients) : null;
-    return { id, name: dish.name, brand: dish.brand, aliases: dish.aliases, latestAt: dish.latestAt,
+    return { kind: 'dish', id, name: dish.name, brand: dish.brand, aliases: dish.aliases, latestAt: dish.latestAt,
       count: new Set([...dish.recordIds, ...(uses.get(id) ?? [])]).size, ingredients,
       macros: calc && !calc.unmatched.length ? calc.macros : null };
   }).sort((a, b) => b.count - a.count || Date.parse(b.latestAt) - Date.parse(a.latestAt) ||
     a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id));
+  const { standalone } = organizeDishFoods(activeDishes, memories.filter(m => validMemory(m)));
+  const foods = standalone.map((memory): QuickMealOption => {
+    const food = memory.food!;
+    const id = 'food:' + memory.id;
+    const name = [food.name, food.flavor, food.specification].filter(Boolean).join(' ');
+    const option: QuickMealOption = {kind:'food', id, name, brand:food.brand, aliases:food.aliases,
+      count:uses.get(id)?.size ?? 0, latestAt:memory.updatedAt ?? memory.startsAt, ingredients:[], macros:null};
+    if (!food.labelBasis && !(food.servingGrams && food.servingGrams > 0)) return option;
+    const ingredient = foodPresetToIngredient(food);
+    const calc = catalog.calculate([ingredient]);
+    return {...option, serving:foodServingLabel(food), ingredients:[ingredient], macros:calc.unmatched.length ? null : calc.macros};
+  }).sort((a,b) => b.count-a.count || a.name.localeCompare(b.name,'zh-CN') || a.id.localeCompare(b.id));
+  return [...meals, ...foods];
 }
 
 export function materializeQuickMeal(params: {

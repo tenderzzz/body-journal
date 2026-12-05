@@ -1,5 +1,5 @@
 import { _electron, expect } from '@playwright/test';
-import { mealNames as dishes, seedMealProfile } from './ios/meal-profile-fixture.mjs';
+import { mealNames as dishes, foodNames, seedMealProfile } from './ios/meal-profile-fixture.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,7 @@ try {
   const page = await app.firstWindow();
   await page.getByRole('button', {name:'记一餐',exact:true}).click();
   const dialog = page.getByRole('dialog'), search = dialog.getByRole('searchbox'), rows = dialog.getByRole('checkbox');
-  await expect(rows).toHaveCount(dishes.length);
+  await expect(rows).toHaveCount(dishes.length + foodNames.length);
   await expect(search).toBeVisible();
   await dialog.getByRole('checkbox', {name:dishes[0],exact:true}).check();
   await search.fill(dishes[11]);
@@ -23,6 +23,8 @@ try {
   await search.fill('');
   await expect(dialog.getByRole('checkbox', {name:dishes[0],exact:true})).toBeChecked();
   await expect(dialog.getByRole('checkbox', {name:dishes[11],exact:true})).toBeChecked();
+  for (const name of foodNames) await dialog.getByRole('checkbox',{name,exact:true}).check();
+  await expect(dialog.getByRole('button',{name:/已选/})).toContainText('448 kcal');
   await dialog.getByRole('button', {name:'保存这餐'}).click();
   await expect(dialog).toHaveCount(0);
   await page.getByRole('navigation').getByRole('button', {name:'能量',exact:true}).click();
@@ -43,7 +45,7 @@ try {
   await card.getByRole('button',{name:'恢复默认公式'}).click();
   await expect(card).toContainText('当前使用默认公式');
   await expect(page.locator('#energy-detail-panel')).toHaveCount(0);
-  console.log('Packaged Mac app passed 12-row search, multi-select save, calibration insets, apply and reset from overview.');
+  console.log('Packaged Mac app passed profile dishes, foods and supplements, search, multi-select save, calibration insets, apply and reset from overview.');
 } finally {
   await app?.close();
   rmSync(vault,{recursive:true,force:true});

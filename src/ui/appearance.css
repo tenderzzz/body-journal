@@ -51,7 +51,8 @@
 .phone .day-nav { background: var(--journal-grouped); border-radius: 10px; }
 .phone .day-nav button { display: grid; place-items: center; }
 .phone .entry { align-items: center; }
-.phone .entry > time, .phone .entry > span { align-self: center; }
+.phone .entry > span { align-self: center; }
+.phone .entry > time { display: flex; align-self: stretch; align-items: center; line-height: 1.25; }
 .phone .measure-fields { align-items: end; }
 .phone .phone-model > summary { display: list-item; padding-block: 13px; }
 .phone .phone-model, .phone .phone-analysis { border-color: var(--journal-line); }

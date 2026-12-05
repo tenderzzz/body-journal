@@ -1,5 +1,5 @@
 // Used only in the disposable simulator. Exercise the real form and read the saved native row.
-export async function checkMealSelection(names, capture) {
+export async function checkMealSelection(names, foods, capture) {
   const bridge = args => window.Capacitor.nativePromise('Journal', 'request', args);
   const wait = async predicate => {
     for (let i = 0; i < 150; i++) {
@@ -16,10 +16,10 @@ export async function checkMealSelection(names, capture) {
   await capture('journal');
   (await wait(() => [...document.querySelectorAll('.capture button')].find(b => b.textContent.trim() === '记一餐'))).click();
   const choices = () => [...document.querySelectorAll('.meal-option input')];
-  await wait(() => choices().length === names.length);
+  await wait(() => choices().length === names.length + foods.length);
   const search = document.querySelector('.meal-search input');
   const choose = name => choices().find(input => input.getAttribute('aria-label') === name);
-  if (!names.every(name => choose(name))) throw Error('快选与个人档案清单不同');
+  if (![...names,...foods].every(name => choose(name))) throw Error('快选与个人档案清单不同');
   for (const width of [320, 375, 430]) {
     const shell = document.querySelector('.phone');
     shell.style.width = Math.min(width, innerWidth) + 'px';
@@ -35,19 +35,25 @@ export async function checkMealSelection(names, capture) {
   setInput(search, names[11]);
   await wait(() => choices().length === 1);
   choose(names[11]).click();
+  setInput(search, '牛奶');
+  await wait(() => choices().length === 1 && choose(foods[0]));
+  choose(foods[0]).click();
+  setInput(search, '每日补剂');
+  await wait(() => choices().length === 1 && choose(foods[1]));
+  choose(foods[1]).click();
   const summary = await wait(() => {
     const button = document.querySelector('.meal-selection');
-    return button?.textContent.includes('400 kcal') && button;
+    return button?.textContent.includes('448 kcal') && button;
   });
   setInput(search, '');
-  await wait(() => choices().length === names.length);
+  await wait(() => choices().length === names.length + foods.length);
   if (!choose(names[0]).checked || !choose(names[11]).checked) throw Error('搜索丢失了已选餐食');
   const list = document.querySelector('.meal-options'), top = summary.getBoundingClientRect().top;
   list.scrollTop = list.scrollHeight;
   if (Math.abs(top - summary.getBoundingClientRect().top) > 1 || document.documentElement.scrollWidth > innerWidth) throw Error('列表滚动时汇总栏移位或表单溢出');
   summary.click();
   setInput(await wait(() => document.querySelector('input[aria-label="' + names[11] + '份量"]')), '0.5');
-  await wait(() => summary.textContent.includes('300 kcal'));
+  await wait(() => summary.textContent.includes('348 kcal'));
   document.querySelector('form button[type="submit"]').click();
   const saved = await wait(async () => {
     const {rows} = await bridge({method: 'rows'});
@@ -55,7 +61,7 @@ export async function checkMealSelection(names, capture) {
   });
   const detail = saved.detail;
   if (detail.pending || detail.status !== 'ready' || detail.analysis.engine !== 'local' ||
-      detail.analysis.macros.kcal.low !== 300 || detail.analysis.ingredients.map(i => i.grams.low).join() !== '100,50') {
+      detail.analysis.macros.kcal.low !== 348 || detail.analysis.ingredients.map(i => i.amount?.low ?? i.grams.low).join() !== '100,50,100,1') {
     throw Error('多选未以一条本地餐食正确保存');
   }
   (await wait(() => !document.querySelector('form') && document.querySelector('button.back'))).click();

@@ -1,3 +1,4 @@
+import { PhoneDateField } from './PhoneDateField';
 import { CalibrationCard } from '../ui/CalibrationCard';
 import { useState } from 'react';
 import { Activity, ChevronLeft, ChevronRight, TrendingUp } from 'lucide-react';
@@ -37,7 +38,7 @@ function Energy({ view, openDay }: { view: PhoneInsights; openDay: (date: string
         <button aria-label="能量上一天" onClick={() => select(addCalendarDays(date, -1))}>
           <ChevronLeft />
         </button>
-        <input
+        <PhoneDateField
           type="date"
           aria-label="能量日期"
           value={date}

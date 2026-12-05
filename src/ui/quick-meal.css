@@ -97,3 +97,9 @@
 .phone .meal-picked-title .meal-icon { margin-inline-end: -8px; }
 .phone .meal-option-copy strong { font-size: 15px; }
 .phone .meal-portion input[type='range'] { height: 36px; }
+
+.meal-picker h3.meal-group-title {
+  margin: 0; padding: 8px 14px 4px; color: var(--journal-secondary);
+  text-align: start; font-size: 12px; line-height: 1.4; font-weight: 600;
+}
+.meal-options > [role=group] + [role=group] { border-top: 1px solid var(--journal-line); }

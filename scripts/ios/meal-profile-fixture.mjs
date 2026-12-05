@@ -8,6 +8,8 @@ const { detailOf } = await tsImport('../../src/shared/record-detail.ts', import.
 export const mealNames = ['青椒鸡饭','番茄蛋面','香煎豆腐便当','菌菇面','鲜虾云吞','三鲜水饺',
   '清蒸鲈鱼饭','咖喱鸡肉卷','绿豆粥','黑椒牛肉饭','红烧茄子煲仔饭','冬瓜排骨汤'];
 
+export const foodNames = ['单独保存的牛奶', '复合维生素'];
+
 export function seedMealProfile(vault) {
   const store = new HealthStore(vault, new FoodCatalog([]), vault + '/inbox', false);
   try {
@@ -32,6 +34,10 @@ export function seedMealProfile(vault) {
     store.saveDish({name:'已停用的烤肉饭',recordIds:['test-archived'],active:false});
     store.saveMemory({kind:'food', text:'单独保存的牛奶', active:true, confirmed:true, startsAt:'2020-01-01T00:00:00Z',
       expiresAt:null, sourceIds:[], food:{name:'单独保存的牛奶',labelBasis:{quantity:100,unit:'ml'},perServing:{kcal:48,protein:3,carbs:5,fat:2}}});
+    store.saveMemory({kind:'food', text:'复合维生素', active:true, confirmed:true, startsAt:'2020-01-01T00:00:00Z',
+      expiresAt:null, sourceIds:[], food:{name:'复合维生素',aliases:['每日补剂'],labelBasis:{quantity:1,unit:'serving'},perServing:{kcal:0,protein:0,carbs:0,fat:0}}});
+    store.saveMemory({kind:'food', text:mealNames[0], active:true, confirmed:true, startsAt:'2020-01-01T00:00:00Z',
+      expiresAt:null, sourceIds:[], food:{name:mealNames[0],labelBasis:{quantity:100,unit:'g'},perServing:{kcal:200,protein:14,carbs:26,fat:8}}});
     if (!store.energy.calibrationCheck().eligible) throw Error('测试档案缺少校准建议');
     const library = {version:1, timezone:store.getSettings().timezone, goals:store.getSettings().goals,
       coach:store.coachProfile(), rules:store.exerciseRules(), aliases:[], dishes:store.commonDishes(),

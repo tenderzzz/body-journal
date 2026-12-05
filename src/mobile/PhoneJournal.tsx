@@ -44,6 +44,7 @@ import type { PersonalLibrary } from '../shared/personal-library';
 import { LibraryPanel } from './LibraryPanel';
 import { StoragePanel } from './StoragePanel';
 import { usePhoneQuickMeal } from './QuickMealBar';
+import { PhoneDateField } from './PhoneDateField';
 import { QuickMealPicker } from '../ui/QuickMealPicker';
 import { pickQuickMeal } from '../shared/quick-meals';
 import { FoodLibraryPanel, NutritionLabelCard } from './NutritionScanner';
@@ -276,15 +277,13 @@ function Editor({
             <>
               <label>
                 步数日期
-                <span className="record-date-field">
-                  <input
-                    type="date"
-                    required
-                    max={today}
-                    value={stepDate}
-                    onChange={(e) => changeStepDate(e.target.value)}
-                  />
-                </span>
+                <PhoneDateField
+                  type="date"
+                  required
+                  max={today}
+                  value={stepDate}
+                  onChange={(e) => changeStepDate(e.target.value)}
+                />
               </label>
               <div className="step-dates">
                 <button
@@ -331,28 +330,24 @@ function Editor({
               {!fullDay && (
                 <label>
                   截至时间
-                  <span className="record-date-field">
-                    <input
-                      type="time"
-                      required
-                      value={time.slice(11)}
-                      onChange={(e) => setTime(stepDate + 'T' + e.target.value)}
-                    />
-                  </span>
+                  <PhoneDateField
+                    type="time"
+                    required
+                    value={time.slice(11)}
+                    onChange={(e) => setTime(stepDate + 'T' + e.target.value)}
+                  />
                 </label>
               )}
             </>
           ) : (
             <label>
               发生时间
-              <span className="record-date-field">
-                <input
-                  type="datetime-local"
-                  required
-                  value={time}
-                  onChange={(e) => setTime(e.target.value)}
-                />
-              </span>
+              <PhoneDateField
+                type="datetime-local"
+                required
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+              />
             </label>
           )}
           {!base && r.kind === 'meal' && (
@@ -1005,7 +1000,7 @@ export function PhoneJournal() {
                 <button aria-label="上一天" onClick={() => setDate(addCalendarDays(date, -1))}>
                   <ChevronLeft />
                 </button>
-                <input
+                <PhoneDateField
                   aria-label="查看日期"
                   type="date"
                   value={date}

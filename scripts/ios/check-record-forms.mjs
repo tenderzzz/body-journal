@@ -12,6 +12,18 @@ export async function checkRecordForms() {
     await waitFor('.capture button:nth-child(5)');
     const buttons = [...document.querySelectorAll('.capture button')];
     if (buttons.length !== 5) throw Error('录入入口数量不符');
+    const dayField = document.querySelector('.day-nav .record-date-field');
+    function assertCentered(frame, value, label) {
+      const a = frame.getBoundingClientRect(), b = value.getBoundingClientRect();
+      if (!b.height || Math.abs((a.top+a.bottom-b.top-b.bottom)/2)>1) throw Error(label+' 的时间未纵向居中');
+    }
+    if (dayField) assertCentered(dayField,dayField.querySelector('.date-field-value'),'首页日期');
+    const entry = document.querySelector('.entry');
+    if (entry) {
+      const time = document.createRange(); time.selectNodeContents(entry.querySelector('time'));
+      const row = entry.getBoundingClientRect(), printed = time.getBoundingClientRect();
+      if (Math.abs((row.top+row.bottom-printed.top-printed.bottom)/2)>2.5) throw Error('时间线文字未纵向居中');
+    }
     const colors = buttons.map((b) => getComputedStyle(b).backgroundColor + '/' + getComputedStyle(b).color);
     if (new Set(colors).size !== 1) throw Error('录入入口应使用相同的常态颜色');
     const name = buttons[i].textContent.trim();
@@ -30,6 +42,8 @@ export async function checkRecordForms() {
     ];
     if (!fields.length) throw Error(name + '缺少日期控件');
     for (const field of fields) {
+      const holder = field.closest('.record-date-field');
+      assertCentered(holder, holder.querySelector('.date-field-value'), name);
       const native = field.getBoundingClientRect();
       const frame = (field.closest('.record-date-field') ?? field).getBoundingClientRect();
       if (

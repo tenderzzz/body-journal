@@ -599,6 +599,15 @@ test('quick selection matches active profile dishes, including unavailable recip
   const missing=buildQuickMealOptions({records:[],dishes,catalog:new FoodCatalog([])});
   assert.deepEqual(missing.map(o=>o.name),options.map(o=>o.name));
   assert.ok(missing.every(o=>!o.macros));
+  const serving = { quantity:1, unit:'serving' };
+  for (const [name,active] of [['复合维生素',true],['鸡肉',true],['停用补剂',false]] as const) {
+    store.saveMemory({kind:'food',text:name,active,confirmed:true,startsAt:'2020-01-01T00:00:00Z',expiresAt:null,
+      sourceIds:[],food:{name,labelBasis:serving,perServing:{kcal:0,protein:0,carbs:0,fat:0}}});
+  }
+  const withFoods=buildQuickMealOptions({records,dishes,catalog,memories:store.memories()});
+  assert.deepEqual(withFoods.map(o=>o.name),['青椒鸡饭','番茄面','复合维生素']);
+  assert.deepEqual(withFoods[2].macros?.kcal,{low:0,high:0});
+  assert.equal(withFoods[2].serving,'1份');
   const [first,second]=options.map(o=>pickQuickMeal(o.id,o.name,o.ingredients));
   first.scale=0.75; second.scale=1.5;
   const saved=materializePicks([first,second],1,catalog);

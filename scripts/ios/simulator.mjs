@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { setTimeout } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mealNames, seedMealProfile } from './meal-profile-fixture.mjs';
+import { mealNames, foodNames, seedMealProfile } from './meal-profile-fixture.mjs';
 import { checkMealSelection } from './check-meal-selection.mjs';
 import { checkRecordForms } from './check-record-forms.mjs';
 
@@ -56,7 +56,7 @@ async function verifyFormLayout(bundle) {
       }
       throw Error('未生成截图 '+name);
     }
-    try { await (${checkRecordForms.toString()})(); await (${checkMealSelection.toString()})(${JSON.stringify(mealNames)}, capture); } catch (error) { text = String(error); }
+    try { await (${checkRecordForms.toString()})(); await (${checkMealSelection.toString()})(${JSON.stringify(mealNames)}, ${JSON.stringify(foodNames)}, capture); } catch (error) { text = String(error); }
     const id = ${JSON.stringify(id)};
     const record = {id,kind:'note',text,occurredAt:new Date().toISOString(),timezone:'UTC',deleted:false,photos:[],portions:[]};
     await window.Capacitor.nativePromise('Journal','request',{method:'save',id,previous:0,doc:JSON.stringify({record,revision:1,replica:null})});

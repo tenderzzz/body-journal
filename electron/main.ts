@@ -89,7 +89,7 @@ async function invoke(action:string,payload:any) {
     case 'meal:quickOptions':{
       const records=store.records().filter(r=>r.kind==='meal');
       const dishes=commonDishesFromRecords(records,store.dishDefinitions(),store.getSettings().timezone);
-      const options=buildQuickMealOptions({dishes,records,catalog:store.catalog});
+      const options=buildQuickMealOptions({dishes,memories:store.memories(),records,catalog:store.catalog});
       const foodIds=[...new Set(options.flatMap(o=>o.ingredients.map(i=>i.foodId).filter((id):id is number=>id!==null)))];
       const catalogFoods=foodIds.map(id=>store.catalog.get(id)).filter((f):f is Food=>!!f);
       return {options,catalogFoods};

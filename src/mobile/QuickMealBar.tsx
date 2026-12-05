@@ -7,10 +7,10 @@ import type { PhoneJournalModel } from './journal';
 
 export function usePhoneQuickMeal(enabled: boolean, model: PhoneJournalModel) {
   const load = useCallback(async () => {
-    const [catalog, library, rows] = await Promise.all([loadCatalog(), model.library(), model.rows()]);
+    const [catalog, library, rows, memories] = await Promise.all([loadCatalog(), model.library(), model.rows(), model.mergedFoodMemories()]);
     const records = rows.filter(row => row.record.kind === 'meal').map(row => healthRecord(row.record));
     const dishes = library?.dishes ?? commonDishesFromRecords(records, []);
-    const options = buildQuickMealOptions({ dishes, records, catalog });
+    const options = buildQuickMealOptions({ dishes, memories, records, catalog });
     return { options, catalog };
   }, [model]);
   return useQuickMeal(enabled, load);
