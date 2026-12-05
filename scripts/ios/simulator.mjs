@@ -5,6 +5,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
+import { checkMealSelection } from './check-meal-selection.mjs';
 import { checkRecordForms } from './check-record-forms.mjs';
 
 const output = (cmd, args) =>
@@ -43,7 +44,7 @@ async function verifyFormLayout(bundle) {
     path.join(assets, 'layout-check.js'),
     `
     let text = 'ok';
-    try { await (${checkRecordForms.toString()})(); } catch (error) { text = String(error); }
+    try { await (${checkRecordForms.toString()})(); await (${checkMealSelection.toString()})(); } catch (error) { text = String(error); }
     const id = ${JSON.stringify(id)};
     const record = {id,kind:'note',text,occurredAt:new Date().toISOString(),timezone:'UTC',deleted:false,photos:[],portions:[]};
     await window.Capacitor.nativePromise('Journal','request',{method:'save',id,previous:0,doc:JSON.stringify({record,revision:1,replica:null})});
@@ -72,7 +73,7 @@ async function verifyFormLayout(bundle) {
     if (status) throw Error(status);
     await setTimeout(1000);
   }
-  throw Error('未收到 iOS 日期控件布局检查结果');
+  throw Error('未收到 iOS 录入检查结果');
 }
 try {
   run('xcodebuild', [
@@ -101,7 +102,7 @@ try {
   await verifyFormLayout(bundle);
   console.log(
     simulator.name +
-      ' 五种录入界面的日期控件对齐，首次启动和重启均通过真实 WKWebView → Capacitor → Swift → SQLite 路径',
+      ' 五种录入界面的日期对齐与常吃餐食多选保存通过，首次启动和重启均通过真实 WKWebView → Capacitor → Swift → SQLite 路径',
   );
 } finally {
   rmSync(work, { recursive: true, force: true });

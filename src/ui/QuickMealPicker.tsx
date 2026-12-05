@@ -1,328 +1,160 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { ChevronDown, Search, X } from 'lucide-react';
 import { FoodCatalog } from '../../electron/core/nutrition';
+import { normalizeFoodName } from '../shared/food';
 import {
-  buildQuickMealOptions,
-  formatIngredientPortion,
-  formatMultiplier,
-  materializeQuickMeal,
-  QUICK_MEAL_RATIOS,
-  scaleQuickIngredient,
-  type QuickMealItemDraft,
-  type QuickMealOption,
+  formatIngredientPortion, materializePicks, pickQuickMeal, QUICK_MEAL_RATIOS, scaleQuickIngredient,
+  type QuickMealItemDraft, type QuickMealOption, type QuickMealPick,
 } from '../shared/quick-meals';
-import type { Food, Ingredient } from '../shared/types';
-import { range } from './common';
+import type { Food, Range } from '../shared/types';
+import './quick-meal.css';
 
-type Run = <T = unknown>(action: string, payload?: unknown) => Promise<T>;
+type MealLibrary = { options: QuickMealOption[]; catalog: FoodCatalog };
+const emptyLibrary: MealLibrary = { options: [], catalog: new FoodCatalog([]) };
+const kinds = { dish: '常吃餐食', food: '常用食物', recent: '历史餐食' };
 
-export type QuickMealSelection = {
-  ingredients: Ingredient[];
-  generatedText: string;
-  summary: string;
-};
-
-export function QuickMealPicker({
-  run,
-  customText,
-  onChange,
-}: {
-  run: Run;
-  customText: string;
-  onChange: (selection: QuickMealSelection | null) => void;
-}) {
-  const [options, setOptions] = useState<QuickMealOption[]>([]);
-  const [catalogFoods, setCatalogFoods] = useState<Food[]>([]);
-  const [query, setQuery] = useState('');
-  const [showSearch, setShowSearch] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+export function useQuickMeal(enabled: boolean, load: () => Promise<MealLibrary>) {
+  const [library, setLibrary] = useState(emptyLibrary);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [attempt, setAttempt] = useState(0);
+  const [picks, setPicks] = useState<QuickMealPick[]>([]);
   const [mealScale, setMealScale] = useState(1);
-  const [items, setItems] = useState<QuickMealItemDraft[]>([]);
-
   useEffect(() => {
+    if (!enabled) {
+      setPicks([]);
+      setMealScale(1);
+      return;
+    }
     let active = true;
-    run<{ options: QuickMealOption[]; catalogFoods: Food[] }>('meal:quickOptions')
-      .then((res) => {
-        if (!active) return;
-        setOptions(res.options ?? []);
-        setCatalogFoods(res.catalogFoods ?? []);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+    setStatus('loading');
+    load().then(data => {
+      if (active) { setLibrary(data); setStatus('ready'); }
+    }).catch(() => { if (active) setStatus('error'); });
+    return () => { active = false; };
+  }, [enabled, load, attempt]);
 
-  const catalog = useMemo(() => new FoodCatalog(catalogFoods), [catalogFoods]);
+  const meal = useMemo(() => picks.length ? materializePicks(picks, mealScale, library.catalog) : null,
+    [picks, mealScale, library.catalog]);
+  const issue = meal && (meal.ingredients.length > 40 ? '一餐最多保存 40 项食材，请移除部分食材。'
+    : !meal.macros ? '部分食材缺少营养数据，请核对所选餐食。' : '');
+  function remove(id: string) {
+    setPicks(previous => previous.filter(p => p.id !== id));
+    if (picks.length === 1) setMealScale(1);
+  }
+  function change(pick: QuickMealPick) {
+    setPicks(previous => previous.map(p => p.id === pick.id ? pick : p));
+  }
+  function add(pick: QuickMealPick) {
+    setPicks(previous => previous.some(p => p.id === pick.id) ? previous : [...previous, pick]);
+  }
+  return { options: library.options, status, reload: () => setAttempt(n => n + 1), picks, mealScale,
+    setMealScale, meal, issue, remove, change, add };
+}
 
-  const toggleOption = (opt: QuickMealOption) => {
-    if (selectedIds.includes(opt.id)) {
-      const nextIds = selectedIds.filter((id) => id !== opt.id);
-      setSelectedIds(nextIds);
-      setItems((prev) => prev.filter((item) => !item.key.startsWith(`${opt.id}:`)));
-      if (!nextIds.length) setMealScale(1);
-    } else {
-      setSelectedIds((prev) => [...prev, opt.id]);
-      const added: QuickMealItemDraft[] = opt.ingredients.map((ing, idx) => ({
-        key: `${opt.id}:${idx}`,
-        base: ing,
-        scale: 1,
-        included: true,
-      }));
-      setItems((prev) => [...prev, ...added]);
-    }
-  };
+export function useMacQuickMeal(enabled: boolean, run: <T>(action: string, payload?: unknown) => Promise<T>) {
+  const load = useCallback(async () => {
+    const data = await run<{ options: QuickMealOption[]; catalogFoods: Food[] }>('meal:quickOptions');
+    return { options: data.options, catalog: new FoodCatalog(data.catalogFoods) };
+  }, [run]);
+  return useQuickMeal(enabled, load);
+}
 
-  const clearAll = () => {
-    setSelectedIds([]);
-    setItems([]);
-    setMealScale(1);
-  };
+function amount(range: Range, precision = 0) {
+  const low = Number(range.low.toFixed(precision)), high = Number(range.high.toFixed(precision));
+  return low === high ? String(low) : low + '–' + high;
+}
 
-  const selectedNames = useMemo(
-    () =>
-      selectedIds
-        .map((id) => options.find((o) => o.id === id))
-        .filter((o): o is QuickMealOption => !!o)
-        .map((o) => (o.brand ? `${o.brand}${o.name}` : o.name)),
-    [selectedIds, options],
-  );
+function PortionControl({ label, value, change, presets = false }: {
+  label: string; value: number; change: (v: number) => void; presets?: boolean;
+}) {
+  return <div className="meal-portion">
+    <div className="meal-portion-title"><span>{label}</span><strong>{value}×</strong></div>
+    {presets && <div className="meal-stops" role="group" aria-label={label + '快捷档'}>
+      {QUICK_MEAL_RATIOS.map(v => <button type="button" key={v} aria-pressed={value === v} onClick={() => change(v)}>{v}×</button>)}
+    </div>}
+    <input type="range" aria-label={label} aria-valuetext={value + ' 倍'} min={0.25} max={2} step={0.05}
+      value={value} onChange={e => change(Number(e.currentTarget.value))} />
+  </div>;
+}
 
-  const materialized = useMemo(() => {
-    if (!items.length) return null;
-    return materializeQuickMeal({
-      selectedNames,
-      mealScale,
-      items,
-      customText,
-      catalog,
-    });
-  }, [selectedNames, mealScale, items, customText, catalog]);
+export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuickMeal> }) {
+  const { options, picks, mealScale, meal, status } = picker;
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const index = useMemo(() => options.map(option => ({
+    option, terms: normalizeFoodName([option.brand, option.name, ...(option.aliases ?? [])].filter(Boolean).join(' ')),
+  })), [options]);
+  const words = query.trim().split(/\s+/).map(normalizeFoodName).filter(Boolean);
+  const visible = words.length ? index.filter(row => words.every(word => row.terms.includes(word))) : index;
+  const selected = new Set(picks.map(p => p.id));
+  const macros = meal?.macros;
 
-  useEffect(() => {
-    if (!materialized || !materialized.ingredients.length || !materialized.macros) {
-      onChange(null);
-    } else {
-      onChange({
-        ingredients: materialized.ingredients,
-        generatedText: materialized.generatedText,
-        summary: materialized.summary,
-      });
-    }
-  }, [materialized]);
-
-  if (!options.length) return null;
-
-  const q = query.trim().toLowerCase();
-  const visibleOptions = q
-    ? options.filter((o) => `${o.brand ?? ''} ${o.name}`.toLowerCase().includes(q))
-    : options.slice(0, 8);
-
-  return (
-    <section
-      aria-label="常吃快选"
-      style={{
-        padding: '10px 12px',
-        borderRadius: 10,
-        background: 'rgba(33, 95, 82, 0.05)',
-        border: '1px solid rgba(33, 95, 82, 0.16)',
-        display: 'grid',
-        gap: 10,
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <strong style={{ fontSize: 13 }}>常吃快选（一键再来一顿 · 0 AI 额度）</strong>
-        <div className="button-row">
-          {options.length > 8 && (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => {
-                setShowSearch((v) => !v);
-                setQuery('');
-              }}
-            >
-              {showSearch ? '收起搜索' : `搜索全部 (${options.length})`}
-            </button>
-          )}
-          {selectedIds.length > 0 && (
-            <button type="button" className="text-button" onClick={clearAll}>
-              清空快选
-            </button>
-          )}
-        </div>
-      </div>
-
-      {showSearch && (
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索常吃餐食或常用食物…"
-          aria-label="搜索常吃餐食"
-        />
-      )}
-
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-        {visibleOptions.map((opt) => {
-          const active = selectedIds.includes(opt.id);
-          const midKcal = Math.round((opt.macros.kcal.low + opt.macros.kcal.high) / 2);
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => toggleOption(opt)}
-              style={{
-                padding: '5px 10px',
-                borderRadius: 999,
-                fontSize: 13,
-                border: active ? '1px solid #215f52' : '1px solid #bfd2cc',
-                background: active ? '#215f52' : '#fff',
-                color: active ? '#fff' : '#1b3d35',
-                cursor: 'pointer',
-              }}
-            >
-              {opt.brand ? `${opt.brand}·` : ''}
-              {opt.name} <small style={{ opacity: 0.82 }}>{midKcal}kcal</small>
-            </button>
-          );
+  function remove(id: string) {
+    if (picks.length === 1) setExpanded(false);
+    picker.remove(id);
+  }
+  return <section className="meal-picker" aria-label="常吃快选">
+    <div className="meal-search">
+      <Search size={18} aria-hidden="true" />
+      <input type="search" aria-label="搜索常吃餐食" placeholder="搜索常吃餐食或食物" value={query}
+        onChange={e => setQuery(e.currentTarget.value)}
+        onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.preventDefault(); }} />
+      {query && <button className="meal-icon" type="button" aria-label="清除搜索" onClick={() => setQuery('')}><X size={15} /></button>}
+      <span className="meal-result-count">{visible.length} 项</span>
+    </div>
+    <div className="meal-options" role="group" aria-label="全部常吃餐食">
+      {visible.map(({ option }) => {
+        const name = [option.brand, option.name].filter(Boolean).join(' '), checked = selected.has(option.id);
+        return <label key={option.id} className="meal-option" data-selected={checked}>
+          <input type="checkbox" checked={checked} aria-label={name} onChange={() =>
+            checked ? remove(option.id) : picker.add(pickQuickMeal(option.id, name, option.ingredients))} />
+          <span className="meal-option-copy"><strong>{name}</strong>
+            <small>{kinds[option.kind]}{option.count > 0 && ' · ' + option.count + ' 次'}</small>
+          </span>
+          <span className="meal-energy">{amount(option.macros.kcal)} <small>kcal</small></span>
+        </label>;
+      })}
+      {!visible.length && <div className="meal-empty" role="status">
+        {status === 'loading' ? '正在读取常吃餐食…' : status === 'error' ? '常吃餐食读取失败。'
+          : words.length ? '没有匹配的餐食' : '还没有可复用的餐食，可在下方直接记录。'}
+        {status === 'error' && <button type="button" onClick={picker.reload}>重试</button>}
+      </div>}
+    </div>
+    {picks.length > 0 && <>
+      <button type="button" className="meal-selection" aria-expanded={expanded} aria-controls={detailsId}
+        onClick={() => setExpanded(v => !v)}>
+        <span>已选 <b>{picks.length}</b> 项</span>
+        <span className="meal-selection-total"><strong aria-live="polite">{macros ? amount(macros.kcal) + ' kcal' : '待核对'}</strong><ChevronDown size={16} /></span>
+      </button>
+      <div hidden={!expanded} id={detailsId} className="meal-adjustments">
+        <PortionControl label="整餐份量" value={mealScale} change={picker.setMealScale} presets />
+        {picks.map(pick => {
+          function updateItem(key: string, patch: Partial<QuickMealItemDraft>) {
+            const items = pick.items.map(item => item.key === key ? { ...item, ...patch } : item);
+            if (items.every(item => !item.included)) remove(pick.id);
+            else picker.change({ ...pick, items });
+          }
+          return <div className="meal-picked" key={pick.id}>
+            <div className="meal-picked-title"><strong>{pick.name}</strong>
+              <button className="meal-icon" type="button" aria-label={'移除' + pick.name} onClick={() => remove(pick.id)}><X size={16} /></button>
+            </div>
+            <PortionControl label={pick.name + '份量'} value={pick.scale} change={scale => picker.change({ ...pick, scale })} />
+            {pick.items.length > 1 && <details className="meal-items"><summary>单品微调 · {pick.items.filter(i => i.included).length} 项食材</summary>
+              {pick.items.map(item => <div className="meal-item" key={item.key}>
+                <label><input type="checkbox" checked={item.included} onChange={e => updateItem(item.key, { included: e.currentTarget.checked })} />
+                  <span>{item.base.name}</span>
+                  <small>{item.included ? formatIngredientPortion(scaleQuickIngredient(item.base, mealScale * pick.scale * item.scale)) : '未计入'}</small>
+                </label>
+                {item.included && <PortionControl label={item.base.name + '比例'} value={item.scale} change={scale => updateItem(item.key, { scale })} />}
+              </div>)}
+            </details>}
+          </div>;
         })}
+        {macros && <dl className="meal-nutrients">{([['蛋白质', macros.protein], ['碳水', macros.carbs], ['脂肪', macros.fat]] as const)
+          .map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{amount(value, 1)} g</dd></div>)}</dl>}
       </div>
-
-      {items.length > 0 && (
-        <div style={{ display: 'grid', gap: 8, paddingTop: 4, borderTop: '1px solid rgba(33, 95, 82, 0.12)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-            <span className="small">
-              整餐份量：<strong>{formatMultiplier(mealScale)}</strong>
-            </span>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-              {QUICK_MEAL_RATIOS.map((r) => (
-                <button
-                  key={r.value}
-                  type="button"
-                  onClick={() => setMealScale(r.value)}
-                  style={{
-                    padding: '3px 8px',
-                    borderRadius: 6,
-                    fontSize: 12,
-                    border: Math.abs(mealScale - r.value) < 0.01 ? '1px solid #215f52' : '1px solid #c7d7d2',
-                    background: Math.abs(mealScale - r.value) < 0.01 ? '#e2f0ec' : '#fff',
-                    color: '#1b3d35',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {r.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <input
-            type="range"
-            aria-label="整餐份量比例"
-            min="0.25"
-            max="2"
-            step="0.05"
-            value={mealScale}
-            onChange={(e) => setMealScale(Number(e.target.value))}
-          />
-
-          <details>
-            <summary className="small" style={{ cursor: 'pointer' }}>
-              单品微调（{items.filter((i) => i.included).length}/{items.length} 项食材）
-            </summary>
-            <div style={{ display: 'grid', gap: 8, marginTop: 8 }}>
-              {items.map((item, index) => {
-                const scaled = scaleQuickIngredient(item.base, mealScale * item.scale);
-                return (
-                  <div
-                    key={item.key}
-                    style={{
-                      padding: '6px 8px',
-                      borderRadius: 6,
-                      background: '#fff',
-                      border: '1px solid #dce7e4',
-                      opacity: item.included ? 1 : 0.55,
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, margin: 0, fontSize: 13 }}>
-                        <input
-                          type="checkbox"
-                          checked={item.included}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x, n) => (n === index ? { ...x, included: e.target.checked } : x)),
-                            )
-                          }
-                        />
-                        <strong>{item.base.name}</strong>
-                      </label>
-                      <span className="small muted">
-                        {item.included
-                          ? `${formatIngredientPortion(scaled)}（单品 ${formatMultiplier(item.scale)}）`
-                          : '本次不吃'}
-                      </span>
-                    </div>
-                    {item.included && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-                        {[0.5, 0.75, 1, 1.25, 1.5].map((stepVal) => (
-                          <button
-                            key={stepVal}
-                            type="button"
-                            onClick={() =>
-                              setItems((prev) =>
-                                prev.map((x, n) => (n === index ? { ...x, scale: stepVal } : x)),
-                              )
-                            }
-                            style={{
-                              padding: '2px 6px',
-                              fontSize: 11,
-                              borderRadius: 4,
-                              border:
-                                Math.abs(item.scale - stepVal) < 0.01
-                                  ? '1px solid #215f52'
-                                  : '1px solid #d0deda',
-                              background: Math.abs(item.scale - stepVal) < 0.01 ? '#e2f0ec' : '#fff',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {stepVal}x
-                          </button>
-                        ))}
-                        <input
-                          type="range"
-                          aria-label={`${item.base.name}单品比例`}
-                          min="0.25"
-                          max="2"
-                          step="0.05"
-                          value={item.scale}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((x, n) =>
-                                n === index ? { ...x, scale: Number(e.target.value) } : x,
-                              ),
-                            )
-                          }
-                          style={{ flex: 1, minWidth: 90 }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </details>
-
-          {materialized?.macros && (
-            <p className="small" style={{ margin: 0, color: '#1b4d41' }}>
-              <strong>本餐合计：</strong>
-              {range(materialized.macros.kcal)} kcal · 蛋白质 {range(materialized.macros.protein, 1)} g · 碳水{' '}
-              {range(materialized.macros.carbs, 1)} g · 脂肪 {range(materialized.macros.fat, 1)} g
-              <span className="muted">（点保存直接生成今日营养，无需排队分析）</span>
-            </p>
-          )}
-        </div>
-      )}
-    </section>
-  );
+      {picker.issue && <p className="meal-empty" role="alert">{picker.issue}</p>}
+    </>}
+  </section>;
 }

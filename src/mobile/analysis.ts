@@ -6,7 +6,7 @@ import { analysisInstructions } from '../../electron/ai/prompts/analysis';
 import { CURRENT_PROMPT } from '../../electron/ai/prompts/version';
 import { coachInstructions, DEFAULT_COACH } from '../../electron/core/coaching';
 import { selectMemories } from '../../electron/core/memory';
-import { EMPTY_RULES } from '../shared/exercises';
+import { EMPTY_RULES, normalizeStoredEquipment } from '../shared/exercises';
 import { validMemory } from '../shared/stats';
 import { editedPortions } from '../shared/portions';
 import { detailOf } from '../shared/record-detail';
@@ -55,7 +55,7 @@ export function healthRecord(r: PhoneRecord): HealthRecord {
       mime: p.mime,
     })),
     body: r.body ?? null,
-    analysis: detail?.analysis ?? steps,
+    analysis: normalizeStoredEquipment(detail?.analysis ?? steps),
     revision: detail?.revision ?? 1,
     createdAt: detail?.createdAt ?? r.occurredAt,
     updatedAt: detail?.updatedAt ?? r.occurredAt,

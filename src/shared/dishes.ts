@@ -1,4 +1,5 @@
-import type {HealthRecord} from './types';
+import type {CommonDish,HealthRecord} from './types';
+import {journalDay} from './dates';
 
 /** A named dish groups records; it is never a nutrition label or a fixed portion. */
 export type DishDefinition={id:string;name:string;brand?:string;aliases?:string[];recordIds?:string[];recordKeys?:Record<string,string>;active?:boolean};
@@ -178,4 +179,21 @@ export function groupDishRecords(records:readonly HealthRecord[],definitions:rea
   group.records.push(record);groups.set(id,group);
  }
  return [...groups.values()].map(group=>({...group,records:[...group.records].sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt))}));
+}
+
+
+export function commonDishesFromRecords(records: HealthRecord[], definitions: DishDefinition[], timezone?: string): CommonDish[] {
+ return groupDishRecords(records, definitions).flatMap(group => {
+  const days = new Set(group.records.map(r => journalDay(r.occurredAt, timezone ?? r.timezone))).size;
+  if (!group.definition && days < 2) return [];
+  const latest = group.records.findLast(r => r.analysis?.ingredients?.length && r.analysis.macros && !r.analysis.unmatched?.length);
+  if (!latest) return [];
+  return [{
+   id: group.id, name: group.name, brand: group.definition?.brand,
+   aliases: [...new Set([...(group.definition?.aliases ?? []), ...group.records.map(r => primaryDishName(r.text)).filter((v): v is string => !!v)])],
+   recordIds: group.records.map(r => r.id), days, latestAt: latest.occurredAt, latestRecordId: latest.id,
+   template: structuredClone(latest.analysis!.ingredients!), macros: structuredClone(latest.analysis!.macros!),
+   active: group.definition?.active !== false, auto: !group.definition,
+  }];
+ }).sort((a, b) => b.latestAt.localeCompare(a.latestAt));
 }

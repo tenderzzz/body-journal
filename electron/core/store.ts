@@ -16,13 +16,13 @@ import { analysisSchema, bodySchema, envelopeSchema, idSchema, memoryInputSchema
 import { localRecordStatus, parseBody, parseTraining } from './parser';
 import { FoodCatalog } from './nutrition';
 import {sameMealDescription} from './meal-edit';
-import {groupDishRecords,primaryDishName,stableDishId,dishRecordKey,matchDish} from '../../src/shared/dishes';
+import {commonDishesFromRecords,primaryDishName,stableDishId,dishRecordKey,matchDish} from '../../src/shared/dishes';
 import {dishInputSchema,dishDefinitionsSchema} from './dish-validation';
 import { computeStats, validMemory, localDay } from '../../src/shared/stats';
 import { z } from 'zod';
 import { resolveRecordDate } from './dates';
 import { automaticMemories } from './personalization';
-import { normalizeAnalysis, DEFAULT_SPLIT, inferSession, strengthDurationMinutes, type ExerciseAlias } from '../../src/shared/exercises';
+import { normalizeAnalysis, normalizeStoredEquipment, DEFAULT_SPLIT, inferSession, strengthDurationMinutes, type ExerciseAlias } from '../../src/shared/exercises';
 import { foodPer100g, foodText, foodCandidatePreset, isWaterBasedDrink, matchFoodPreset, matchDrinkOrderPreset, normalizeFoodName,prepareMealIngredients,labelBasisOf,foodProductId,ingredientIdentity,ingredientAmount,standaloneDrinkName } from '../../src/shared/food';
 import { mealLabel, mealSlot } from '../../src/shared/meals';
 import { DEFAULT_COACH, weeklyContext } from './coaching';
@@ -300,7 +300,7 @@ export class HealthStore {
     const activity=wire.kind==='steps'?{steps:wire.steps!,scope:'all' as const,coverage:wire.stepCoverage??'partial' as const,sourceApp:'iPhone 手动记录'}:null;
     const stepAnalysis=activity?{engine:'local' as const,at:iso(),summary:`手动记录 ${activity.steps} 步`,questions:[],assumptions:[],dailyActivity:activity,
       activityOverrides:{dailyActivity:activity}}:null;
-    const detail=hydrating&&found?undefined:wire.detail;
+    const detail=hydrating&&found?undefined:wire.detail&&{...wire.detail,analysis:normalizeStoredEquipment(wire.detail.analysis)};
     const received=detail?{analysis:detail.analysis,status:detail.status,followups:detail.followups,analysisPending:detail.pending,dishId:detail.dishId,analysisError:undefined}:{};
     this.applyingDevice=true;
     try{
@@ -580,13 +580,7 @@ export class HealthStore {
   dishDefinitions():DishDefinition[]{return this.getConfig<DishDefinition[]>('dishDefinitions')??[];}
   commonDishes(at?:Date):CommonDish[]{
     const records=this.records().filter(r=>r.kind==='meal'&&(!at||Date.parse(r.occurredAt)<=+at));
-    return groupDishRecords(records,this.dishDefinitions()).flatMap(group=>{
-      const days=new Set(group.records.map(r=>journalDay(r.occurredAt,this.getSettings().timezone))).size;
-      if(!group.definition&&days<2)return [];
-      const latest=group.records.findLast(r=>r.analysis?.ingredients?.length&&r.analysis.macros&&!r.analysis.unmatched?.length);
-      if(!latest)return [];
-      return [{id:group.id,name:group.name,...(group.definition?.brand?{brand:group.definition.brand}:{}),aliases:[...new Set([...(group.definition?.aliases??[]),...group.records.map(r=>primaryDishName(r.text)).filter((v):v is string=>!!v)])],recordIds:group.records.map(r=>r.id),days,latestAt:latest.occurredAt,latestRecordId:latest.id,template:structuredClone(latest.analysis!.ingredients!),macros:structuredClone(latest.analysis!.macros!),active:group.definition?.active!==false,auto:!group.definition}];
-    }).sort((a,b)=>b.latestAt.localeCompare(a.latestAt));
+    return commonDishesFromRecords(records,this.dishDefinitions(),this.getSettings().timezone);
   }
   recordsWithDishes(includeDeleted=false):HealthRecord[]{
     const dishes=this.commonDishes(),ids=new Map(dishes.flatMap(d=>d.recordIds.map(id=>[id,d.id] as const)));
@@ -776,6 +770,20 @@ export class HealthStore {
     const updates=this.normalizedRecords(this.exerciseAliases(),this.exerciseRules());
     for(const {before,analysis} of updates)this.commitRevision(before,{...before,analysis});
     this.setConfig('exerciseVersion',3);this.refreshAutomaticMemories();return updates.length;
+  }
+  migrateEquipmentNames(){
+    if(this.getConfig('equipmentNamesV1'))return 0;
+    return this.transaction(()=>{
+      let changed=0;
+      for(const record of this.records()){
+        const analysis=normalizeStoredEquipment(record.analysis);
+        if(analysis===record.analysis)continue;
+        this.commitRevision(record,{...record,analysis},{preserveStrength:true});
+        changed++;
+      }
+      this.setConfig('equipmentNamesV1',true);
+      return changed;
+    });
   }
   // 一次性整理：删除失效的自动记忆与过期推断、停用与常用食物重复的标签状态、合并完全重复的条目。修改前自动完整备份。
   tidyMemories(){

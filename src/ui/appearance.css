@@ -1,0 +1,64 @@
+:root {
+  --journal-ink: #202724;
+  --journal-secondary: #59655f;
+  --journal-line: #dce2df;
+  --journal-grouped: #f4f5f5;
+  --journal-accent: #226450;
+  --journal-selection: #eaf3ee;
+}
+.app-shell, .phone {
+  color: var(--journal-ink);
+  -webkit-font-smoothing: antialiased;
+}
+.app-shell {
+  --ink: var(--journal-ink);
+  --muted: var(--journal-secondary);
+  --green: var(--journal-accent);
+  --line: var(--journal-line);
+}
+.app-shell .sidebar { background: var(--journal-grouped); }
+.app-shell .sidebar nav { gap: 3px; }
+.app-shell .sidebar nav button { min-height: 40px; padding-block: 9px; color: var(--journal-secondary); }
+.app-shell .sidebar nav button.active { background: #e1e9e4; color: var(--journal-accent); }
+.app-shell .sidebar nav button svg, .phone-tabs button svg { flex: none; }
+.app-shell .topbar { height: 56px; background: #fff; border-color: var(--journal-line); color: var(--journal-secondary); }
+.app-shell .page-scroll {
+  --page-gutter: clamp(20px, 3.2vw, 44px);
+  padding-inline: max(var(--page-gutter), calc((100% - 1100px) / 2));
+}
+.app-shell .page-heading { align-items: center; margin-bottom: 24px; }
+.app-shell .page-heading h1, .phone-content > h1 {
+  line-height: 1.22; letter-spacing: -.025em; font-weight: 650;
+}
+.app-shell .page-heading h1 { margin: 0; }
+.app-shell .page-heading p { margin-top: 6px; color: var(--journal-secondary); }
+:is(.app-shell, .modal) .button, .phone :is(.primary, .secondary) { border-radius: 10px; }
+.modal > header, .modal-footer { background: white; border-color: var(--journal-line); }
+.modal .activity-entry-fields > .field { margin-block: 14px 6px; }
+.modal .activity-entry-fields > .small { margin-bottom: 12px; }
+.modal .activity-entry-fields > .segmented { justify-content: center; }
+.modal .activity-entry-fields > .segmented button { flex: 1 1 0; text-align: center; }
+.modal :is(.training-groups, .meal-nutrients), .app-shell :is(.chart-heading, .energy-totals),
+.phone :is(time, .energy-reading, .measure-fields) { font-variant-numeric: tabular-nums; }
+.phone-content { padding-inline: clamp(16px, 5vw, 28px); }
+.phone .phone-tabs {
+  background: #fafbfaf5;
+  border-color: var(--journal-line);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+}
+.phone .phone-tabs button { color: var(--journal-secondary); }
+.phone .phone-tabs button[aria-current] { color: var(--journal-accent); background: var(--journal-selection); }
+.phone .capture button { background: var(--journal-grouped); color: var(--journal-accent); }
+.phone .day-nav { background: var(--journal-grouped); border-radius: 10px; }
+.phone .day-nav button { display: grid; place-items: center; }
+.phone .entry { align-items: center; }
+.phone .entry > time, .phone .entry > span { align-self: center; }
+.phone .measure-fields { align-items: end; }
+.phone .phone-model > summary { display: list-item; padding-block: 13px; }
+.phone .phone-model, .phone .phone-analysis { border-color: var(--journal-line); }
+.phone .nutrition-label-card { margin-block: 12px; padding: 14px; border: 1px solid var(--journal-line); border-radius: 14px; }
+.phone .nutrition-label-card .measure-fields { grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr)); }
+@media (max-width: 520px) {
+  .app-shell .page-heading { align-items: flex-start; }
+  .phone .phone-content { padding-bottom: calc(env(safe-area-inset-bottom) + 92px); }
+}

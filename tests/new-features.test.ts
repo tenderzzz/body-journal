@@ -13,6 +13,8 @@ import { parseNutritionLabel } from '../src/shared/nutrition-label';
 import {
   buildQuickMealOptions,
   materializeQuickMeal,
+  materializePicks,
+  pickQuickMeal,
 } from '../src/shared/quick-meals';
 import {
   parseSyncedFoodMemories,
@@ -575,4 +577,44 @@ test('Feature 4: adaptive expenditure calibration smooths water spikes, preserve
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('all usable meals and distinct branded products can be picked together, in frequency order', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bj-meal-list-'));
+  const catalog = new FoodCatalog(SAMPLE_FOODS);
+  const store = new HealthStore(path.join(dir, 'vault'), catalog, path.join(dir, 'inbox'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const food = { name: '鸡肉', foodId: 101, grams: { low: 100, high: 100 }, assumption: '合成样本' };
+  for (let i = 0; i < 14; i++) {
+    const record = store.importEnvelope({ version: 1, id: randomUUID(), kind: 'meal',
+      occurredAt: new Date(Date.UTC(2026, 8, i + 1, 5)).toISOString(), timezone: 'Asia/Shanghai',
+      text: i < 4 ? '常点组合' : '组合' + i,
+    }).record;
+    store.applyAnalysis(record.id, { summary: '已核对', ingredients: [food] }, 'local', record.revision, true);
+  }
+  for (const brand of ['甲', '乙']) store.saveMemory({ kind: 'food', text: brand + '牛奶', active: true, confirmed: true,
+    food: { brand, name: '牛奶', aliases: ['原味乳'], labelBasis: { quantity: 100, unit: 'ml' },
+      perServing: { kcal: 48, protein: 3, carbs: 5, fat: 2 } }, startsAt: '2020-01-01T00:00:00Z', expiresAt: null, sourceIds: [] });
+  const options = buildQuickMealOptions({ records: store.records(), memories: store.memories(), dishes: store.commonDishes(), catalog });
+  assert.equal(options.length,13);
+  assert.equal(options[0].name,'常点组合');
+  assert.equal(options[0].count,4);
+  const pick = (name:string, brand?:string) => {
+    const option=options.find(o=>o.name===name && o.brand===brand)!;
+    return pickQuickMeal(option.id,[brand,name].filter(Boolean).join(' '),option.ingredients);
+  };
+  const first=pick('组合13'), second=pick('牛奶','乙');
+  first.scale=0.75; second.scale=1.5;
+  const saved=materializePicks([first,second],1,catalog);
+  assert.deepEqual(saved.ingredients.map(i=>i.amount?.low ?? i.grams.low),[75,150]);
+  assert.match(saved.generatedText,/组合13.*乙 牛奶/);
+  assert.equal(saved.macros!.kcal.low,195.8);
+  assert.equal(options.find(o=>o.name==='组合13')!.ingredients[0].grams.low,100);
+  const combined=store.importEnvelope({version:1,id:randomUUID(),kind:'meal',text:saved.generatedText,
+    occurredAt:'2026-10-01T12:00:00+08:00',timezone:'Asia/Shanghai'}).record;
+  store.applyAnalysis(combined.id,{summary:saved.summary,ingredients:saved.ingredients},'local',combined.revision,true);
+  const updated=buildQuickMealOptions({records:store.records(),memories:store.memories(),dishes:store.commonDishes(),catalog});
+  assert.equal(updated.find(o=>o.id===first.id)!.count,2);
+  assert.equal(updated.find(o=>o.id===second.id)!.count,1);
+
 });

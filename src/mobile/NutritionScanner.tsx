@@ -200,12 +200,11 @@ export function NutritionLabelCard({
 
   return (
     <section
-      className="quick-meal-box"
+      className="nutrition-label-card"
       aria-label="扫描或录入营养成分表"
-      style={{ background: '#f6faf8', borderColor: '#abc8c0' }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <strong>{initialMemory ? '编辑常用食物' : '扫营养成分表（离线 0 流量）'}</strong>
+        <strong>{initialMemory ? '编辑常用食物' : '扫营养成分表'}</strong>
         <button type="button" className="text" disabled={busy} onClick={onClose}>
           关闭
         </button>

@@ -1,8 +1,9 @@
 import type { FoodCatalog } from '../../electron/core/nutrition';
-import { primaryDishName } from './dishes';
+import { primaryDishName, stableDishId } from './dishes';
 import {
   applyFoodPreset,
   FOOD_UNIT_NAMES,
+  foodProductId,
   ingredientAmount,
   labelBasisOf,
   normalizeFoodName,
@@ -10,21 +11,14 @@ import {
 import { validMemory } from './stats';
 import type { CommonDish, FoodPreset, HealthRecord, Ingredient, Macro, Memory, Range } from './types';
 
-export const QUICK_MEAL_RATIOS = [
-  { value: 0.5, label: '半份 (0.5x)' },
-  { value: 0.75, label: '七五折 (0.75x)' },
-  { value: 1, label: '整份 (1x)' },
-  { value: 1.25, label: '加量 (1.25x)' },
-  { value: 1.5, label: '1.5x' },
-] as const;
-
-export const ITEM_RATIO_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+export const QUICK_MEAL_RATIOS = [0.5, 0.75, 1, 1.25, 1.5] as const;
 
 export type QuickMealOption = {
   id: string;
   kind: 'dish' | 'food' | 'recent';
   name: string;
   brand?: string;
+  aliases?: string[];
   latestAt: string;
   count: number;
   ingredients: Ingredient[];
@@ -35,10 +29,11 @@ export type QuickMealItemDraft = {
   key: string;
   base: Ingredient;
   scale: number;
+  pickScale?: number;
   included: boolean;
 };
 
-const roundQty = (n: number) => Math.min(10000, Math.max(0.1, Math.round(n * 100) / 100));
+const roundQty = (n: number) => Math.min(10000, Math.max(0, Math.round(n * 100) / 100));
 
 function scaleRange(r: Range, factor: number): Range {
   const low = roundQty(r.low * factor);
@@ -95,7 +90,7 @@ export function foodPresetToIngredient(preset: FoodPreset): Ingredient {
 }
 
 export function scaleQuickIngredient(base: Ingredient, totalFactor: number): Ingredient {
-  const f = Math.min(10, Math.max(0.05, totalFactor));
+  const f = Math.max(0, totalFactor);
   const clone = structuredClone(base);
   const grams = scaleRange(clone.grams, f);
   const amount = clone.amount
@@ -138,46 +133,72 @@ export function buildQuickMealOptions(params: {
   const { dishes, memories, records = [], catalog } = params;
   const recById = new Map(records.map((r) => [r.id, r]));
   const options: QuickMealOption[] = [];
-  const seenNames = new Set<string>();
-  const coveredRecordIds = new Set<string>();
-
-  for (const d of dishes) {
-    if (!d.active || !d.template.length) continue;
-    for (const id of d.recordIds) coveredRecordIds.add(id);
-    const latestRec = recById.get(d.latestRecordId);
-    if (
-      latestRec &&
-      (latestRec.deleted ||
-        latestRec.status !== 'ready' ||
-        latestRec.analysisPending ||
-        latestRec.analysisError ||
-        (latestRec.analysis?.questions?.length ?? 0) > 0)
-    ) {
-      continue;
+  const namedOptions = new Map<string, QuickMealOption[]>();
+  const counts = new Map<QuickMealOption, Set<string>>();
+  function register(option: QuickMealOption, recordIds: Iterable<string>) {
+    const ids = new Set([...recordIds, ...(uses.get(option.id) ?? [])]);
+    for (const id of ids) {
+      const at = recById.get(id)?.occurredAt;
+      if (at && Date.parse(at) > Date.parse(option.latestAt)) option.latestAt = at;
     }
-    const items = d.template.filter((i) => !i.excludedFromTotal).map(normalizeTemplateIngredient);
+    option.count = ids.size;
+    counts.set(option, ids);
+    const key = normalizeFoodName((option.brand ?? '') + option.name);
+    const matches = namedOptions.get(key) ?? [];
+    matches.push(option);
+    namedOptions.set(key, matches);
+    options.push(option);
+  }
+  const coveredRecordIds = new Set<string>();
+  const ready = (r: HealthRecord) => r.kind === 'meal' && !r.deleted && r.status === 'ready' &&
+    !r.analysisPending && !r.analysisError && !r.analysis?.questions?.length && !r.analysis?.unmatched?.length &&
+    !!r.analysis?.macros && !!r.analysis.ingredients?.length;
+
+  const uses = new Map<string, Set<string>>();
+  const readyMeals = records.filter(ready);
+  for (const r of readyMeals) {
+    for (const i of r.analysis!.ingredients!) {
+      if (i.excludedFromTotal || i.consumedFraction?.high === 0) continue;
+      for (const key of [i.quickMealSourceId, i.productId && 'product:' + i.productId]) {
+        if (!key) continue;
+        const ids = uses.get(key) ?? new Set<string>();
+        ids.add(r.id);
+        uses.set(key, ids);
+      }
+    }
+  }
+  for (const d of dishes) {
+    for (const id of d.recordIds) coveredRecordIds.add(id);
+    if (!d.active || !d.template.length) continue;
+    const last = recById.get(d.latestRecordId);
+    // A later meal awaiting clarification must not hide the previous usable recipe.
+    const fallback = last && !ready(last)
+      ? d.recordIds.map(id => recById.get(id)).filter((r): r is HealthRecord => !!r && ready(r))
+          .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt))[0]
+      : undefined;
+    if (last && !ready(last) && !fallback) continue;
+    const items = (fallback?.analysis?.ingredients ?? d.template)
+      .filter(i => !i.excludedFromTotal && i.consumedFraction?.high !== 0).map(normalizeTemplateIngredient);
     if (!items.length) continue;
     const calc = catalog.calculate(items);
     if (!calc.macros || calc.unmatched.length > 0) continue;
-    const norm = normalizeFoodName(`${d.brand ?? ''}${d.name}`);
-    seenNames.add(norm);
-    seenNames.add(normalizeFoodName(d.name));
-    options.push({
+    register({
       id: `dish:${d.id}`,
       kind: 'dish',
       name: d.name,
       brand: d.brand,
-      latestAt: d.latestAt,
-      count: d.recordIds.length,
+      aliases: d.aliases,
+      latestAt: fallback?.occurredAt ?? d.latestAt,
+      count: 0,
       ingredients: items,
       macros: calc.macros,
-    });
+    }, d.recordIds);
   }
 
+  // Count distinct meals, even when a product occurs more than once in one recipe.
   for (const m of memories) {
     if (m.kind !== 'food' || !m.food || !validMemory(m)) continue;
-    const norm = normalizeFoodName(`${m.food.brand ?? ''}${m.food.name}`);
-    if (seenNames.has(norm) || seenNames.has(normalizeFoodName(m.food.name))) continue;
+    const displayName = [m.food.name, m.food.flavor, m.food.specification].filter(Boolean).join(' ');
     let ing: Ingredient;
     try {
       ing = foodPresetToIngredient(m.food);
@@ -186,69 +207,66 @@ export function buildQuickMealOptions(params: {
     }
     const calc = catalog.calculate([ing]);
     if (!calc.macros || calc.unmatched.length > 0) continue;
-    seenNames.add(norm);
-    seenNames.add(normalizeFoodName(m.food.name));
-    options.push({
+    const productMeals = uses.get('product:' + foodProductId(m.food));
+    const sources = m.sourceIds.filter(id => !recById.has(id) || recById.get(id)?.kind === 'meal');
+    register({
       id: `food:${m.id}`,
       kind: 'food',
-      name: m.food.name,
+      name: displayName,
+      aliases: m.food.aliases,
       brand: m.food.brand,
       latestAt: m.updatedAt ?? m.startsAt,
-      count: Math.max(1, m.sourceIds.length),
+      count: 0,
       ingredients: [ing],
       macros: calc.macros,
-    });
+    }, [...sources, ...(productMeals ?? [])]);
   }
 
-  const sortedMeals = records
-    .filter(
-      (r) =>
-        r.kind === 'meal' &&
-        !r.deleted &&
-        !r.timeSource &&
-        !coveredRecordIds.has(r.id) &&
-        r.status === 'ready' &&
-        !r.analysisPending &&
-        !r.analysisError &&
-        (r.analysis?.questions?.length ?? 0) === 0 &&
-        (r.analysis?.unmatched?.length ?? 0) === 0 &&
-        !!r.analysis?.macros &&
-        (r.analysis?.ingredients?.length ?? 0) > 0,
-    )
+  const sortedMeals = readyMeals
+    .filter(r => !coveredRecordIds.has(r.id))
     .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
-
-  let recentAdded = 0;
+  const recentByName = new Map<string, QuickMealOption>();
   for (const r of sortedMeals) {
-    if (recentAdded >= 6) break;
-    const title = primaryDishName(r.text) || r.text.trim().split(/[\r\n，,；;]/)[0]?.trim() || '';
-    if (!title || title.length > 60) continue;
+    const ingredients = r.analysis!.ingredients!.filter(i => !i.excludedFromTotal && i.consumedFraction?.high !== 0);
+    const title = primaryDishName(r.text) || r.text.trim().split(/[\r\n，,；;]/)[0]?.trim() || ingredients.map(i => i.name).join('、');
     const norm = normalizeFoodName(title);
-    if (!norm || seenNames.has(norm)) continue;
-    const items = (r.analysis?.ingredients ?? [])
-      .filter((i) => !i.excludedFromTotal)
-      .map(normalizeTemplateIngredient);
+    if (!norm) continue;
+    const matches = namedOptions.get(norm);
+    if (matches?.length === 1) {
+      const option = matches[0], ids = counts.get(option)!;
+      ids.add(r.id);
+      option.count = ids.size;
+      if (Date.parse(r.occurredAt) > Date.parse(option.latestAt)) option.latestAt = r.occurredAt;
+      continue;
+    }
+    const previous = recentByName.get(norm);
+    if (previous) {
+      const ids = counts.get(previous)!;
+      ids.add(r.id);
+      previous.count = ids.size;
+      continue;
+    }
+    const items = ingredients.map(normalizeTemplateIngredient);
     if (!items.length) continue;
     const calc = catalog.calculate(items);
     if (!calc.macros || calc.unmatched.length > 0) continue;
-    seenNames.add(norm);
-    recentAdded++;
-    options.push({
-      id: `recent:${r.id}`,
+    const option: QuickMealOption = {
+      id: `recent:${stableDishId(title)}`,
       kind: 'recent',
       name: title,
       latestAt: r.occurredAt,
       count: 1,
       ingredients: items,
       macros: calc.macros,
-    });
+    };
+    const ids = new Set([r.id, ...(uses.get(option.id) ?? [])]);
+    counts.set(option, ids);
+    option.count = ids.size;
+    recentByName.set(norm, option);
   }
 
-  return options.sort((a, b) => {
-    const kindWeight = (k: QuickMealOption['kind']) => (k === 'dish' ? 2 : k === 'food' ? 1 : 0);
-    if (kindWeight(a.kind) !== kindWeight(b.kind)) return kindWeight(b.kind) - kindWeight(a.kind);
-    if (b.count !== a.count && a.kind === 'dish') return b.count - a.count;
-    return Date.parse(b.latestAt) - Date.parse(a.latestAt);
-  });
+  return options.concat([...recentByName.values()]).sort((a, b) =>
+    b.count - a.count || Date.parse(b.latestAt) - Date.parse(a.latestAt) || a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id));
 }
 
 export function materializeQuickMeal(params: {
@@ -266,7 +284,7 @@ export function materializeQuickMeal(params: {
   const { selectedNames, mealScale, items, customText, catalog } = params;
   const activeItems = items.filter((item) => item.included && item.scale > 0);
   const ingredients = activeItems.map((item) =>
-    scaleQuickIngredient(item.base, mealScale * item.scale),
+    scaleQuickIngredient(item.base, mealScale * (item.pickScale ?? 1) * item.scale),
   );
   const calc = ingredients.length ? catalog.calculate(ingredients) : { macros: null, unmatched: [] };
   const baseTitle = selectedNames.length
@@ -289,7 +307,7 @@ export function materializeQuickMeal(params: {
     ? tweaks.length > 0
       ? `${baseTitle}（${tweaks.join('，')}）`
       : baseTitle
-    : activeItems.map((i) => `${i.base.name} ${formatIngredientPortion(scaleQuickIngredient(i.base, mealScale * i.scale))}`).join('，');
+    : activeItems.map((i) => `${i.base.name} ${formatIngredientPortion(scaleQuickIngredient(i.base, mealScale * (i.pickScale ?? 1) * i.scale))}`).join('，');
 
   const generatedText = customText.trim() ? customText : autoText;
   const summary = tweaks.length
@@ -300,6 +318,36 @@ export function materializeQuickMeal(params: {
     ingredients,
     macros: calc.unmatched.length === 0 ? calc.macros : null,
     generatedText,
-    summary,
+    summary: summary.slice(0, 500),
   };
+}
+
+
+export type QuickMealPick = {
+  id: string;
+  name: string;
+  scale: number;
+  items: QuickMealItemDraft[];
+};
+
+export function pickQuickMeal(id: string, name: string, ingredients: Ingredient[]): QuickMealPick {
+  return { id, name, scale: 1, items: ingredients.map((base, index) => ({ key: String(index), base, included: true, scale: 1 })) };
+}
+
+export function materializePicks(picks: QuickMealPick[], mealScale: number, catalog: FoodCatalog) {
+  const names = picks.map(p => p.scale === 1 ? p.name : p.name + ' × ' + p.scale);
+  const items = picks.flatMap((pick, index) => {
+    // Group IDs in recipes are local to their original record. Qualify them before combining meals.
+    const groups = new Map<string, string>();
+    return pick.items.map(item => {
+      let base = { ...item.base, quickMealSourceId: /^(?:dish|food|recent):/.test(pick.id) ? pick.id : undefined };
+      if (picks.length > 1 && base.compositionGroup) {
+        const group = groups.get(base.compositionGroup) ?? 'pick-' + index + '-' + groups.size;
+        groups.set(base.compositionGroup, group);
+        base = { ...base, compositionGroup: group };
+      }
+      return { ...item, base, pickScale: pick.scale };
+    });
+  });
+  return materializeQuickMeal({ selectedNames: names, items, mealScale, catalog, customText: '' });
 }

@@ -41,9 +41,10 @@ import { localInsights } from './local-insights';
 import type { PersonalLibrary } from '../shared/personal-library';
 import { LibraryPanel } from './LibraryPanel';
 import { StoragePanel } from './StoragePanel';
-import { QuickMealBar, type PhoneQuickMealDraft } from './QuickMealBar';
+import { usePhoneQuickMeal } from './QuickMealBar';
+import { QuickMealPicker } from '../ui/QuickMealPicker';
+import { pickQuickMeal } from '../shared/quick-meals';
 import { FoodLibraryPanel, NutritionLabelCard } from './NutritionScanner';
-import type { Ingredient } from '../shared/types';
 import { MobileModels } from './models';
 import { ModelSettings } from './ModelSettings';
 import './phone.css';
@@ -201,8 +202,8 @@ function Editor({
   const [photos, select] = useState<number[]>([]),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const [quickDraft, setQuickDraft] = useState<PhoneQuickMealDraft | null>(null);
-  const [scannedIngredients, setScannedIngredients] = useState<Ingredient[]>([]);
+  const picker = usePhoneQuickMeal(!base && r.kind === 'meal', model);
+  const quickDraft = picker.meal;
   const [scanningLabel, setScanningLabel] = useState(false);
   const update = (v: Partial<PhoneRecord>) => set((current) => ({ ...current, ...v }));
   const today = calendarDay(new Date().toISOString(), r.timezone);
@@ -218,6 +219,7 @@ function Editor({
     }
   };
   const save = async () => {
+    if (busy || picker.issue) return;
     setBusy(true);
     setError('');
     try {
@@ -234,7 +236,7 @@ function Editor({
       const useQuick = !base && r.kind === 'meal' && !!quickDraft && quickDraft.ingredients.length > 0;
       let fresh: PhoneRecord = {
         ...r,
-        text: useQuick ? r.text.trim() || quickDraft!.generatedText : r.text,
+        text: useQuick ? [quickDraft!.generatedText, r.text.trim()].filter(Boolean).join('\n') : r.text,
         occurredAt: instant,
       };
       if (useQuick) {
@@ -267,6 +269,7 @@ function Editor({
         }}
       >
         <fieldset disabled={busy}>
+          {!base && r.kind === 'meal' && <QuickMealPicker picker={picker} />}
           {r.kind === 'steps' ? (
             <>
               <label>
@@ -352,20 +355,13 @@ function Editor({
           )}
           {!base && r.kind === 'meal' && (
             <>
-              <QuickMealBar
-                model={model}
-                customText={r.text}
-                extraIngredients={scannedIngredients}
-                onClearExtra={() => setScannedIngredients([])}
-                onChange={setQuickDraft}
-              />
               {scanningLabel ? (
                 <NutritionLabelCard
                   model={model}
                   mode="meal"
                   onClose={() => setScanningLabel(false)}
                   onAddMealIngredient={(ing, savedPhoto) => {
-                    setScannedIngredients((prev) => [...prev, ing]);
+                    picker.add(pickQuickMeal(newDeviceUUID(), ing.name, [ing]));
                     if (savedPhoto) {
                       update({ photos: [...r.photos, savedPhoto] });
                       if (id.archive) select([...photos, r.photos.length]);
@@ -378,7 +374,7 @@ function Editor({
                   className="secondary"
                   onClick={() => setScanningLabel(true)}
                 >
-                  扫营养成分表（自动千焦转大卡）
+                  扫营养成分表
                 </button>
               )}
             </>
@@ -413,14 +409,14 @@ function Editor({
             </div>
           )}
           <label>
-            {r.kind === 'steps' || r.kind === 'body' ? '备注' : '原文'}
+            {r.kind === 'steps' || r.kind === 'body' || quickDraft ? '备注' : '原文'}
             <textarea
               rows={4}
               maxLength={100000}
               value={r.text}
               placeholder={
                 !base && r.kind === 'meal' && quickDraft
-                  ? `已选模板（留空将自动记为：${quickDraft.generatedText}）`
+                  ? '为这餐添加备注（可选）'
                   : r.kind === 'meal'
                     ? '吃了什么，大约多少？'
                     : '写下这条记录…'
@@ -511,7 +507,7 @@ function Editor({
             </div>
           )}
           {error && <p role="alert">{error}</p>}
-          <button type="submit" className="primary" disabled={busy}>
+          <button type="submit" className="primary" disabled={busy || !!picker.issue}>
             {busy ? '正在保存…' : '保存到本机'}
           </button>
         </fieldset>

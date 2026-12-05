@@ -90,3 +90,30 @@ test('legacy split rows merge in trends and training memories through restart an
  assert.deepEqual(Object.keys(computeStats(store.records(),'Asia/Shanghai',{rules}).exercises),[]);
  assert.equal(JSON.stringify(store.records()),source);
 });
+
+test('equipment language does not split a trend or rename the exercise or station', t => {
+ const tmp = mkdtempSync(path.join(tmpdir(), 'journal-equipment-'));
+ const store = new HealthStore(path.join(tmp,'vault'), new FoodCatalog([]), path.join(tmp,'inbox'));
+ t.after(() => { store.close(); rmSync(tmp,{recursive:true,force:true}); });
+ const add = (id:string, day:number) => store.importEnvelope({
+   version:1, id, kind:'training', occurredAt:`2026-10-${day}T18:00:00+08:00`, timezone:'Asia/Shanghai',
+   text:'胸：\n杠铃卧推 52kg 2x8+2x6',
+ }).record;
+ const prev=add('equipment-first',15), current=store.record(add('equipment-second',18).id);
+ const legacy={...current,analysis:{...current.analysis!,sets:current.analysis!.sets!.map(s=>({...s,equipment:'BARBELL'}))}};
+ store.db.prepare('UPDATE records SET doc=? WHERE id=?').run(JSON.stringify(legacy),current.id);
+ const baselineRows=computeStats([prev,legacy]).exercises['杠铃平板卧推'];
+ assert.equal(new Set(baselineRows.map(r=>r.baseline)).size,1);
+ assert.equal(baselineRows.filter(r=>r.id===current.id).reduce((n,r)=>n+r.sets*r.reps,0),28);
+ assert.equal(store.migrateEquipmentNames(),1);
+ const repaired=store.record(current.id);
+ assert.equal(repaired.revision,current.revision+1);
+ assert.deepEqual(repaired.analysis!.sets,legacy.analysis.sets.map(s=>({...s,equipment:'杠铃'})));
+ assert.equal(store.record(prev.id).revision,prev.revision);
+ assert.equal(store.migrateEquipmentNames(),0);
+ const station=normalizeSet(row('杠铃弯举',{equipment:'barbell',equipmentId:'barbell rack B'}));
+ assert.equal(station.exercise,'杠铃弯举');
+ assert.match(baselineKey(station),/^barbell rack B\|/);
+ assert.equal(normalizeSet(row('深蹲',{equipment:'dumbbell'})).exercise,'哑铃深蹲');
+ assert.equal(normalizeSet(row('自定义',{equipment:'bench A'})).equipment,'bench A');
+});

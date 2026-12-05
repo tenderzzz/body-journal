@@ -41,7 +41,22 @@ export function exercisePart(name:string):ExercisePart{
 }
 
 export function exerciseIdentity(name:string){return `ex_${[...name].map(c=>c.codePointAt(0)!.toString(16)).join('_')}`;}
-export function inferEquipment(name:string,given?:string){return given??EQUIPMENT_HINTS[name]??(/史密斯/.test(name)?'史密斯机':/哑铃/.test(name)?'哑铃':/杠铃/.test(name)?'杠铃':/绳索|龙门/.test(name)?'绳索':/蝴蝶机/.test(name)?'蝴蝶机':/器械|气泵/.test(name)?'器械':MACHINE_ACTIONS.has(name)?'器械':undefined);}
+const equipmentNames = new Map<string, string>([
+ ['barbell','杠铃'], ['free barbell','杠铃'], ['自由杠铃','杠铃'],
+ ['dumbbell','哑铃'], ['dumbbells','哑铃'], ['cable','绳索'], ['cable machine','绳索'],
+ ['bench','训练凳'], ['weight bench','训练凳'], ['smith machine','史密斯机'],
+ ['machine','器械'], ['kettlebell','壶铃'],
+]);
+export function normalizeEquipment(value?:string){
+ if(!value)return value;
+ const key=value.normalize('NFKC').trim().toLowerCase().replace(/[_\s-]+/g,' ');
+ return equipmentNames.get(key)??value;
+}
+export function normalizeStoredEquipment(analysis:Analysis|null){
+ if(!analysis?.sets?.some(s=>s.equipment!==normalizeEquipment(s.equipment)))return analysis;
+ return {...analysis,sets:analysis.sets.map(s=>({...s,equipment:normalizeEquipment(s.equipment)}))};
+}
+export function inferEquipment(name:string,given?:string){return normalizeEquipment(given)??EQUIPMENT_HINTS[name]??(/史密斯/.test(name)?'史密斯机':/哑铃/.test(name)?'哑铃':/杠铃/.test(name)?'杠铃':/绳索|龙门/.test(name)?'绳索':/蝴蝶机/.test(name)?'蝴蝶机':/器械|气泵/.test(name)?'器械':MACHINE_ACTIONS.has(name)?'器械':undefined);}
 
 // 反向飞鸟分三类：哑铃→俯身哑铃反向飞鸟；杠铃→杠铃反向飞鸟；其余（蝴蝶机/器械/未注明）→器械反向飞鸟。
 // 哑铃侧平举与哑铃飞鸟视为同一动作，统一用“哑铃飞鸟”。
@@ -91,7 +106,7 @@ export function normalizeSet(input:SetEntry,custom:ExerciseAlias[]=[],options:{r
  // A bare squat already uses the barbell convention in this app. Explicit
  // equipment or variant evidence still takes precedence over that shorthand.
  if(commonExerciseName(name)==='深蹲'){
-  const descriptors=[input.equipment,...notes,input.loadBasis==='bodyweight'?'自重':''].filter((x):x is string=>!!x).map(exerciseNameKey);
+  const descriptors=[normalizeEquipment(input.equipment),...notes,input.loadBasis==='bodyweight'?'自重':''].filter((x):x is string=>!!x).map(exerciseNameKey);
   const qualifier=descriptors.find(value=>/^(?:史密斯(?:机)?|哈克(?:机)?|哑铃|壶铃|自重|徒手|器械)$/.test(value));
   const variant=qualifier?.replace(/机$/,'').replace('徒手','自重');
   const front=descriptors.some(value=>/^(?:前蹲|前置|前架|杠铃前蹲)$/.test(value));
@@ -124,11 +139,11 @@ export function normalizeSet(input:SetEntry,custom:ExerciseAlias[]=[],options:{r
 }
 function baselineEquipment(s:SetEntry){
  if(s.equipmentId!==undefined)return s.equipmentId;
- const equipment=s.equipment?.trim();
+ const equipment=normalizeEquipment(s.equipment)?.trim();
  // This action's generic machine label refers to the reverse butterfly machine.
  // Keep raw equipment evidence and explicitly identified machines unchanged.
  if(normalizeExerciseName(s.exercise)==='器械反向飞鸟'&&(!equipment||equipment==='器械'||equipment==='蝴蝶机'))return '蝴蝶机';
- return s.equipment;
+ return equipment;
 }
 export function baselineKey(s:SetEntry){return [baselineEquipment(s)??'器械未注明',s.loadBasis,s.position??'姿势按原记录'].join('|');}
 export function baselineLabel(s:SetEntry){return [baselineEquipment(s),s.loadBasis==='per_hand'?'单只重量':s.loadBasis==='total'?'报告总重':s.loadBasis==='bodyweight'?'自重':s.loadBasis==='unknown'?'重量口径待确认':'器械标重',s.position==='seated'?'坐姿':s.position==='standing'?'站姿':undefined].filter(Boolean).join(' · ');}

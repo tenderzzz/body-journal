@@ -333,37 +333,6 @@ summary:focus-visible {
   margin: 6px 0;
   accent-color: #215f52;
 }
-.quick-meal-box {
-  margin: 12px 0;
-  padding: 12px;
-  border-radius: 10px;
-  background: #edf5f2;
-  border: 1px solid #cde0da;
-  min-width: 0;
-}
-.quick-meal-chips,
-.quick-ratio-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-.quick-meal-chips button,
-.quick-ratio-row button {
-  min-height: 34px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  font-size: 13px;
-  border: 1px solid #b5cdc6;
-  background: #fff;
-  color: #193a32;
-}
-.quick-meal-chips button[aria-pressed='true'],
-.quick-ratio-row button[aria-pressed='true'] {
-  background: #215f52;
-  border-color: #215f52;
-  color: #fff;
-}
 .step-dates {
   display: flex;
   gap: 8px;
