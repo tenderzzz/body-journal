@@ -44,8 +44,8 @@ export function CalibrationCard({ reading, activeOffset, onAction }: {
       <div><h2>个人消耗校准参考</h2><p>近 {reading.windowDays} 天 · {reading.validDays} 天记录完整</p></div>
     </header>
     {hasEstimate ? <dl className="calibration-readings">
-      <div><dt>体重趋势估算</dt><dd>{number.format(reading.impliedMaintenanceKcal!)} <small>kcal/天</small></dd></div>
-      <div><dt>默认公式估算</dt><dd>{number.format(reading.formulaMaintenanceKcal!)} <small>kcal/天</small></dd></div>
+      <div><dt>体重趋势估算</dt><dd><span>{number.format(reading.impliedMaintenanceKcal!)}</span> <small>kcal/天</small></dd></div>
+      <div><dt>默认公式估算</dt><dd><span>{number.format(reading.formulaMaintenanceKcal!)}</span> <small>kcal/天</small></dd></div>
     </dl> : <p className="calibration-explanation">{reading.conclusion}</p>}
     <footer className="calibration-footer">
       <div><strong>{activeOffset === null ? '当前使用默认公式' : '已启用校准 · ' + signed(activeOffset) + ' kcal/天'}</strong>

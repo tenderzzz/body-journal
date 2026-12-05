@@ -8,6 +8,9 @@ on:
       - 'native/**'
       - 'mobile/**'
       - 'src/mobile/**'
+      - 'src/shared/quick-meals.ts'
+      - 'src/shared/dishes.ts'
+      - 'src/ui/appearance.css'
       - 'src/shared/device-*.ts'
       - 'src/shared/phone-insights.ts'
       - 'src/ui/SyncConflict.tsx'
@@ -49,7 +52,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: iPhone-simulator
-          path: release/iphone-simulator.png
+          path: |
+            release/iphone-simulator.png
+            release/iphone-journal.png
+            release/iphone-meal.png
+            release/iphone-energy.png
           if-no-files-found: error
       - name: Verify native sync, meal selection and calibration in the packaged Mac app
         run: |

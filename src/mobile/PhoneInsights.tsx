@@ -76,6 +76,8 @@ function Energy({ view, openDay }: { view: PhoneInsights; openDay: (date: string
           </div>
         </dl>
       </section>
+      {view.manifest.calibration && <CalibrationCard reading={view.manifest.calibration}
+        activeOffset={view.manifest.calibration.activeOffsetKcal} />}
       <section className="insight-section">
         <h2>近 7 天能量</h2>
         <p className="chart-key">
@@ -152,8 +154,6 @@ function Energy({ view, openDay }: { view: PhoneInsights; openDay: (date: string
           <ChevronRight size={16} />
         </button>
       </section>
-      {view.manifest.calibration && <CalibrationCard reading={view.manifest.calibration}
-        activeOffset={view.manifest.calibration.activeOffsetKcal} />}
     </>
   );
 }

@@ -1,7 +1,7 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
   color: #183337;
-  background: #f4f8f8;
+  background: #fff;
   color-scheme: light;
   font-size: 16px;
 }
@@ -36,7 +36,7 @@ summary:focus-visible {
   background: white;
 }
 .phone-content {
-  padding: calc(env(safe-area-inset-top) + 30px) 21px calc(env(safe-area-inset-bottom) + 92px);
+  padding: calc(env(safe-area-inset-top) + 14px) 20px calc(env(safe-area-inset-bottom) + 92px);
 }
 .book-heading,
 .actions,
@@ -88,29 +88,31 @@ summary:focus-visible {
 }
 .capture {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 8px;
-  margin: 26px 0 32px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding-block: 8px 18px;
+  margin-block: 10px 20px;
+  border-bottom: 1px solid var(--journal-line);
 }
 .capture button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 6px;
+  min-height: 56px;
+  padding: 4px 0;
   border: 0;
-  background: #e8f1ee;
-  color: #21483f;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  padding: 15px 5px;
-  grid-column: span 2;
-  font-weight: 620;
-}
-.capture button:nth-child(-n + 2) {
-  grid-column: span 3;
-  min-height: 62px;
+  background: transparent;
+  color: var(--journal-accent);
+  font-size: 13px;
+  font-weight: 550;
 }
 .capture button svg {
-  width: 20px;
+  width: 33px;
+  height: 33px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--journal-selection);
 }
 .phone button,
 .phone summary {
@@ -149,7 +151,8 @@ summary:focus-visible {
   border: 0;
   border-bottom: 1px solid #d9e5e2;
   background: none;
-  padding: 15px 0;
+  padding: 12px 0;
+  color: var(--journal-ink);
   text-align: left;
 }
 .entry time {
@@ -157,7 +160,7 @@ summary:focus-visible {
   flex: none;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  min-width: 48px;
+  min-width: 46px;
   color: #356858;
 }
 .entry > span {
@@ -200,7 +203,7 @@ summary:focus-visible {
   display: block;
 }
 .entry strong {
-  margin-top: 5px;
+  margin-top: 2px;
   font-size: 16px;
   overflow-wrap: anywhere;
 }
@@ -278,7 +281,7 @@ summary:focus-visible {
   font-weight: 580;
   margin: 14px 0;
 }
-.phone input:not([type='checkbox']):not([type='radio']):not([type='range']),
+.phone :where(input:not([type='checkbox'], [type='radio'], [type='range'])),
 .phone textarea,
 .phone .record-date-field,
 .phone .coverage-select {
@@ -505,10 +508,10 @@ summary:focus-visible {
   margin: 4px 0 14px;
   color: #e6f1ed;
 }
-.insights dl {
+.insights :is(.energy-reading dl, .reading-list) {
   margin: 0;
 }
-.insights dl > div {
+.insights :is(.energy-reading dl, .reading-list) > div {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -516,10 +519,10 @@ summary:focus-visible {
   gap: 8px;
   border-top: 1px solid #dbe6e3;
 }
-.energy-reading dl > div {
+.insights .energy-reading dl > div {
   border-color: #ffffff40;
 }
-.insights dd {
+.insights :is(.energy-reading dl, .reading-list) dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -684,3 +687,44 @@ summary:focus-visible {
 .food-correction { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-block-start: 1px solid #dce6e1; }
 .food-correction span { min-width: 0; overflow-wrap: anywhere; }
 .food-correction small { display: block; color: #4c6961; }
+
+/* Keep iOS controls within the same content guides, including at narrow widths. */
+.phone::before {
+  content: "";
+  position: fixed;
+  z-index: 3;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top);
+  background: white;
+  pointer-events: none;
+}
+.phone .book-heading h1 { margin: 0; }
+.book-heading { min-height: 44px; gap: 10px; }
+.phone h1 { font-size: clamp(28px, 7.4vw, 34px); }
+.phone h2 { font-size: 19px; }
+.timeline-actions { display: flex; align-items: center; gap: clamp(8px, 3vw, 16px); }
+.timeline-actions .text { font-size: 14px; gap: 4px; white-space: nowrap; }
+.timeline .period-control { margin: 8px 0; }
+.phone .day-nav { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; margin: 8px 0 10px; }
+.phone .day-nav button { width: 44px; }
+.phone .day-nav input[type=date] {
+  appearance: none; -webkit-appearance: none; min-height: 44px; width: 100%;
+  padding: 0; margin: 0; background: transparent; border: 0; color: var(--journal-ink); text-align: center;
+}
+.day-nav input::-webkit-date-and-time-value { text-align: center; }
+.entry > svg { flex: none; color: var(--journal-secondary); width: 14px; }
+.entry small { color: var(--journal-secondary); font-size: 12px; }
+.phone-tabs { z-index: 4; }
+.record-editor .back { margin: 0 0 4px; }
+.record-editor > h1 { margin: 0 0 18px; }
+.record-editor form > fieldset { display: grid; gap: 16px; }
+.record-editor form > fieldset > :is(label, .meal-picker, .nutrition-label-card, .phone-photos) { margin: 0; }
+.record-editor form > fieldset > label { min-width: 0; }
+.record-editor :is(textarea, .record-date-field) { border-color: var(--journal-line); border-radius: 10px; }
+.record-editor .scan-label { justify-self: start; font-size: 14px; }
+.photo-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.photo-actions button { width: 100%; min-height: 44px; padding: 8px; font-size: 15px; }
+.record-editor :is(.scan-label, .photo-actions button) svg { flex: none; width: 18px; height: 18px; }
+.record-editor fieldset > button[type=submit] { width: 100%; }
+.insights > .calibration-card { margin-block: 20px 0; }
+.insights .insight-link { margin-top: 10px; }

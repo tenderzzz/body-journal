@@ -1,28 +1,23 @@
 import type { FoodCatalog } from '../../electron/core/nutrition';
-import { primaryDishName, stableDishId } from './dishes';
 import {
   applyFoodPreset,
   FOOD_UNIT_NAMES,
-  foodProductId,
   ingredientAmount,
   labelBasisOf,
-  normalizeFoodName,
 } from './food';
-import { validMemory } from './stats';
-import type { CommonDish, FoodPreset, HealthRecord, Ingredient, Macro, Memory, Range } from './types';
+import type { CommonDish, FoodPreset, HealthRecord, Ingredient, Macro, Range } from './types';
 
 export const QUICK_MEAL_RATIOS = [0.5, 0.75, 1, 1.25, 1.5] as const;
 
 export type QuickMealOption = {
   id: string;
-  kind: 'dish' | 'food' | 'recent';
   name: string;
   brand?: string;
   aliases?: string[];
   latestAt: string;
   count: number;
   ingredients: Ingredient[];
-  macros: Macro;
+  macros: Macro | null;
 };
 
 export type QuickMealItemDraft = {
@@ -126,147 +121,42 @@ export function formatIngredientPortion(item: Ingredient): string {
 
 export function buildQuickMealOptions(params: {
   dishes: CommonDish[];
-  memories: Memory[];
   records?: HealthRecord[];
   catalog: FoodCatalog;
 }): QuickMealOption[] {
-  const { dishes, memories, records = [], catalog } = params;
-  const recById = new Map(records.map((r) => [r.id, r]));
-  const options: QuickMealOption[] = [];
-  const namedOptions = new Map<string, QuickMealOption[]>();
-  const counts = new Map<QuickMealOption, Set<string>>();
-  function register(option: QuickMealOption, recordIds: Iterable<string>) {
-    const ids = new Set([...recordIds, ...(uses.get(option.id) ?? [])]);
-    for (const id of ids) {
-      const at = recById.get(id)?.occurredAt;
-      if (at && Date.parse(at) > Date.parse(option.latestAt)) option.latestAt = at;
-    }
-    option.count = ids.size;
-    counts.set(option, ids);
-    const key = normalizeFoodName((option.brand ?? '') + option.name);
-    const matches = namedOptions.get(key) ?? [];
-    matches.push(option);
-    namedOptions.set(key, matches);
-    options.push(option);
-  }
-  const coveredRecordIds = new Set<string>();
-  const ready = (r: HealthRecord) => r.kind === 'meal' && !r.deleted && r.status === 'ready' &&
-    !r.analysisPending && !r.analysisError && !r.analysis?.questions?.length && !r.analysis?.unmatched?.length &&
-    !!r.analysis?.macros && !!r.analysis.ingredients?.length;
-
+  const { dishes, records = [], catalog } = params;
+  const byId = new Map(records.map(record => [record.id, record]));
   const uses = new Map<string, Set<string>>();
-  const readyMeals = records.filter(ready);
-  for (const r of readyMeals) {
-    for (const i of r.analysis!.ingredients!) {
-      if (i.excludedFromTotal || i.consumedFraction?.high === 0) continue;
-      for (const key of [i.quickMealSourceId, i.productId && 'product:' + i.productId]) {
-        if (!key) continue;
-        const ids = uses.get(key) ?? new Set<string>();
-        ids.add(r.id);
-        uses.set(key, ids);
-      }
+  function ready(record: HealthRecord) {
+    return record.kind === 'meal' && !record.deleted && record.status === 'ready' &&
+      !record.analysisPending && !record.analysisError && !record.analysis?.questions?.length &&
+      !record.analysis?.unmatched?.length && !!record.analysis?.macros && !!record.analysis.ingredients?.length;
+  }
+  for (const record of records.filter(ready)) {
+    for (const item of record.analysis!.ingredients!) {
+      const source = item.quickMealSourceId;
+      if (!source || item.excludedFromTotal || item.consumedFraction?.high === 0) continue;
+      const ids = uses.get(source) ?? new Set<string>();
+      ids.add(record.id);
+      uses.set(source, ids);
     }
   }
-  for (const d of dishes) {
-    for (const id of d.recordIds) coveredRecordIds.add(id);
-    if (!d.active || !d.template.length) continue;
-    const last = recById.get(d.latestRecordId);
-    // A later meal awaiting clarification must not hide the previous usable recipe.
-    const fallback = last && !ready(last)
-      ? d.recordIds.map(id => recById.get(id)).filter((r): r is HealthRecord => !!r && ready(r))
-          .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt))[0]
-      : undefined;
-    if (last && !ready(last) && !fallback) continue;
-    const items = (fallback?.analysis?.ingredients ?? d.template)
-      .filter(i => !i.excludedFromTotal && i.consumedFraction?.high !== 0).map(normalizeTemplateIngredient);
-    if (!items.length) continue;
-    const calc = catalog.calculate(items);
-    if (!calc.macros || calc.unmatched.length > 0) continue;
-    register({
-      id: `dish:${d.id}`,
-      kind: 'dish',
-      name: d.name,
-      brand: d.brand,
-      aliases: d.aliases,
-      latestAt: fallback?.occurredAt ?? d.latestAt,
-      count: 0,
-      ingredients: items,
-      macros: calc.macros,
-    }, d.recordIds);
-  }
-
-  // Count distinct meals, even when a product occurs more than once in one recipe.
-  for (const m of memories) {
-    if (m.kind !== 'food' || !m.food || !validMemory(m)) continue;
-    const displayName = [m.food.name, m.food.flavor, m.food.specification].filter(Boolean).join(' ');
-    let ing: Ingredient;
-    try {
-      ing = foodPresetToIngredient(m.food);
-    } catch {
-      continue;
-    }
-    const calc = catalog.calculate([ing]);
-    if (!calc.macros || calc.unmatched.length > 0) continue;
-    const productMeals = uses.get('product:' + foodProductId(m.food));
-    const sources = m.sourceIds.filter(id => !recById.has(id) || recById.get(id)?.kind === 'meal');
-    register({
-      id: `food:${m.id}`,
-      kind: 'food',
-      name: displayName,
-      aliases: m.food.aliases,
-      brand: m.food.brand,
-      latestAt: m.updatedAt ?? m.startsAt,
-      count: 0,
-      ingredients: [ing],
-      macros: calc.macros,
-    }, [...sources, ...(productMeals ?? [])]);
-  }
-
-  const sortedMeals = readyMeals
-    .filter(r => !coveredRecordIds.has(r.id))
-    .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
-  const recentByName = new Map<string, QuickMealOption>();
-  for (const r of sortedMeals) {
-    const ingredients = r.analysis!.ingredients!.filter(i => !i.excludedFromTotal && i.consumedFraction?.high !== 0);
-    const title = primaryDishName(r.text) || r.text.trim().split(/[\r\n，,；;]/)[0]?.trim() || ingredients.map(i => i.name).join('、');
-    const norm = normalizeFoodName(title);
-    if (!norm) continue;
-    const matches = namedOptions.get(norm);
-    if (matches?.length === 1) {
-      const option = matches[0], ids = counts.get(option)!;
-      ids.add(r.id);
-      option.count = ids.size;
-      if (Date.parse(r.occurredAt) > Date.parse(option.latestAt)) option.latestAt = r.occurredAt;
-      continue;
-    }
-    const previous = recentByName.get(norm);
-    if (previous) {
-      const ids = counts.get(previous)!;
-      ids.add(r.id);
-      previous.count = ids.size;
-      continue;
-    }
-    const items = ingredients.map(normalizeTemplateIngredient);
-    if (!items.length) continue;
-    const calc = catalog.calculate(items);
-    if (!calc.macros || calc.unmatched.length > 0) continue;
-    const option: QuickMealOption = {
-      id: `recent:${stableDishId(title)}`,
-      kind: 'recent',
-      name: title,
-      latestAt: r.occurredAt,
-      count: 1,
-      ingredients: items,
-      macros: calc.macros,
-    };
-    const ids = new Set([r.id, ...(uses.get(option.id) ?? [])]);
-    counts.set(option, ids);
-    option.count = ids.size;
-    recentByName.set(norm, option);
-  }
-
-  return options.concat([...recentByName.values()]).sort((a, b) =>
-    b.count - a.count || Date.parse(b.latestAt) - Date.parse(a.latestAt) || a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id));
+  return dishes.filter(dish => dish.active).map(dish => {
+    const id = 'dish:' + dish.id;
+    const latest = byId.get(dish.latestRecordId);
+    // A synced template is usable offline. If its local revision is pending, use a ready member of the same dish.
+    const recipe = latest && !ready(latest)
+      ? dish.recordIds.map(key => byId.get(key)).filter((r): r is HealthRecord => !!r && ready(r))
+          .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt))[0]?.analysis?.ingredients
+      : dish.template;
+    const ingredients = (recipe ?? []).filter(item => !item.excludedFromTotal && item.consumedFraction?.high !== 0)
+      .map(normalizeTemplateIngredient);
+    const calc = ingredients.length ? catalog.calculate(ingredients) : null;
+    return { id, name: dish.name, brand: dish.brand, aliases: dish.aliases, latestAt: dish.latestAt,
+      count: new Set([...dish.recordIds, ...(uses.get(id) ?? [])]).size, ingredients,
+      macros: calc && !calc.unmatched.length ? calc.macros : null };
+  }).sort((a, b) => b.count - a.count || Date.parse(b.latestAt) - Date.parse(a.latestAt) ||
+    a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id));
 }
 
 export function materializeQuickMeal(params: {

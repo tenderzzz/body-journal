@@ -9,9 +9,9 @@
 .calibration-card p { margin: 0; line-height: 1.5; }
 .calibration-heading p, .calibration-footer p, .calibration-card small, .calibration-card dt { color: var(--journal-secondary, #55695f); font-size: 12px; }
 .calibration-card .calibration-readings { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); margin: 0; padding: 0; }
-.calibration-readings > div { min-width: 0; padding-inline-end: 10px; }
+.calibration-readings > div { display: grid; align-content: start; justify-items: start; min-width: 0; padding-inline-end: 12px; }
 .calibration-readings > div + div { padding-inline: clamp(12px, 2vw, 24px) 0; border-inline-start: 1px solid var(--journal-line, #dce3df); }
-.calibration-card dd { margin: 4px 0 0; font-size: clamp(23px,2.2vw,30px); font-weight: 600; line-height: 1.15; }
+.calibration-card dd { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 5px; margin: 4px 0 0; font-size: clamp(23px,2.2vw,30px); font-weight: 600; line-height: 1.15; }
 .calibration-card dd small { display: inline-block; white-space: nowrap; font-weight: 450; }
 .calibration-footer { justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--journal-line, #dce3df); padding-top: 13px; }
 .calibration-footer strong { font-size: 13px; font-weight: 600; }
@@ -19,3 +19,13 @@
 .calibration-actions button { min-height: 38px; }
 .calibration-feedback { font-size: 13px; color: var(--journal-accent, #276351); }
 .calibration-feedback[role="alert"] { color: #9c3330; }
+
+.phone .calibration-card { container-type: inline-size; gap: 15px; padding: 16px; border-radius: 14px; }
+.phone .calibration-card .calibration-readings { column-gap: 16px; }
+.phone .calibration-readings > div { padding: 0; border: 0; }
+.phone .calibration-card dt { line-height: 1.4; }
+.phone .calibration-card dd { display: grid; gap: 2px; font-size: 25px; }
+.phone .calibration-card dd small { font-size: 12px; font-weight: 450; line-height: 1.4; }
+@container (max-width: 245px) {
+  .phone .calibration-card .calibration-readings { grid-template-columns: 1fr; row-gap: 12px; }
+}

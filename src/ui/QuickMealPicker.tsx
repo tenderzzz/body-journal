@@ -11,7 +11,6 @@ import './quick-meal.css';
 
 type MealLibrary = { options: QuickMealOption[]; catalog: FoodCatalog };
 const emptyLibrary: MealLibrary = { options: [], catalog: new FoodCatalog([]) };
-const kinds = { dish: '常吃餐食', food: '常用食物', recent: '历史餐食' };
 
 export function useQuickMeal(enabled: boolean, load: () => Promise<MealLibrary>) {
   const [library, setLibrary] = useState(emptyLibrary);
@@ -97,7 +96,7 @@ export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuick
   return <section className="meal-picker" aria-label="常吃快选">
     <div className="meal-search">
       <Search size={18} aria-hidden="true" />
-      <input type="search" aria-label="搜索常吃餐食" placeholder="搜索全部常吃餐食或食物" value={query}
+      <input type="search" aria-label="搜索常吃餐食" placeholder="搜索常吃餐食" value={query}
         onChange={e => setQuery(e.currentTarget.value)}
         onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.preventDefault(); }} />
       {query && <button className="meal-icon" type="button" aria-label="清除搜索" onClick={() => setQuery('')}><X size={15} /></button>}
@@ -107,17 +106,17 @@ export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuick
       {visible.map(({ option }) => {
         const name = [option.brand, option.name].filter(Boolean).join(' '), checked = selected.has(option.id);
         return <label key={option.id} className="meal-option" data-selected={checked}>
-          <input type="checkbox" checked={checked} aria-label={name} onChange={() =>
+          <input type="checkbox" checked={checked} disabled={!option.macros} aria-label={name} onChange={() =>
             checked ? remove(option.id) : picker.add(pickQuickMeal(option.id, name, option.ingredients))} />
           <span className="meal-option-copy"><strong>{name}</strong>
-            <small>{kinds[option.kind]}{option.count > 0 && ' · ' + option.count + ' 次'}</small>
+            <small>已记录 {option.count} 次</small>
           </span>
-          <span className="meal-energy">{amount(option.macros.kcal)} <small>kcal</small></span>
+          <span className="meal-energy">{option.macros ? <>{amount(option.macros.kcal)} <small>kcal</small></> : <small>营养待核对</small>}</span>
         </label>;
       })}
       {!visible.length && <div className="meal-empty" role="status">
         {status === 'loading' ? '正在读取常吃餐食…' : status === 'error' ? '常吃餐食读取失败。'
-          : words.length ? '没有匹配的餐食' : '还没有可复用的餐食，可在下方直接记录。'}
+          : words.length ? '没有匹配的餐食' : '档案里还没有常吃餐食，可在下方直接记录。'}
         {status === 'error' && <button type="button" onClick={picker.reload}>重试</button>}
       </div>}
     </div>

@@ -7,21 +7,10 @@ import type { PhoneJournalModel } from './journal';
 
 export function usePhoneQuickMeal(enabled: boolean, model: PhoneJournalModel) {
   const load = useCallback(async () => {
-    const [catalog, library, memories, rows] = await Promise.all([
-      loadCatalog(), model.library(), model.mergedFoodMemories(), model.rows(),
-    ]);
-    const records = rows.filter(r => r.record.kind === 'meal').map(r => healthRecord(r.record));
-    const derived = commonDishesFromRecords(records, library?.definitions ?? [], library?.timezone);
-    const dishes = new Map((library?.dishes ?? []).map(dish => [dish.id, dish]));
-    for (const dish of derived) {
-      const saved = dishes.get(dish.id);
-      if (!saved) dishes.set(dish.id, dish);
-      else {
-        const latest = Date.parse(dish.latestAt) >= Date.parse(saved.latestAt) ? dish : saved;
-        dishes.set(dish.id, { ...latest, active: saved.active, recordIds: [...new Set([...saved.recordIds, ...dish.recordIds])] });
-      }
-    }
-    const options = buildQuickMealOptions({ dishes: [...dishes.values()], memories, records, catalog });
+    const [catalog, library, rows] = await Promise.all([loadCatalog(), model.library(), model.rows()]);
+    const records = rows.filter(row => row.record.kind === 'meal').map(row => healthRecord(row.record));
+    const dishes = library?.dishes ?? commonDishesFromRecords(records, []);
+    const options = buildQuickMealOptions({ dishes, records, catalog });
     return { options, catalog };
   }, [model]);
   return useQuickMeal(enabled, load);

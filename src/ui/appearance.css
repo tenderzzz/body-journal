@@ -47,8 +47,7 @@
   -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
 }
 .phone .phone-tabs button { color: var(--journal-secondary); }
-.phone .phone-tabs button[aria-current] { color: var(--journal-accent); background: var(--journal-selection); }
-.phone .capture button { background: var(--journal-grouped); color: var(--journal-accent); }
+.phone .phone-tabs button[aria-current] { color: var(--journal-accent); background: transparent; font-weight: 700; }
 .phone .day-nav { background: var(--journal-grouped); border-radius: 10px; }
 .phone .day-nav button { display: grid; place-items: center; }
 .phone .entry { align-items: center; }

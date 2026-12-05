@@ -1,37 +1,13 @@
 import { _electron, expect } from '@playwright/test';
-import { tsImport } from 'tsx/esm/api';
+import { mealNames as dishes, seedMealProfile } from './ios/meal-profile-fixture.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const { HealthStore } = await tsImport('../electron/core/store.ts', import.meta.url);
-const { FoodCatalog } = await tsImport('../electron/core/nutrition.ts', import.meta.url);
-const { addDays } = await tsImport('../src/shared/energy.ts', import.meta.url);
 const vault = mkdtempSync(path.join(tmpdir(), 'bodyjournal-meal-calibration-'));
-const dishes = ['青椒鸡饭','番茄炒蛋','香煎豆腐','菌菇面','鲜虾云吞','蒸蛋','清蒸鲈鱼','咖喱鸡','绿豆粥','牛肉饭','红烧茄子','冬瓜汤'];
 let app;
 try {
-  const store = new HealthStore(vault, new FoodCatalog([]), path.join(vault, 'inbox'), false);
-  try {
-    const today = store.energy.today();
-    store.energy.saveProfile({ effectiveDate: addDays(today, -31), age: 30, heightCm: 178, sex: 'male',
-      activity: 'seated', strengthMinutes: {low: 60, high: 60}, strengthPerWeek: 0, runMinutes: 20,
-      runPerWeek: 0, runPace: 360, generalAdult: true, usualSteps: 5000 });
-    for (let i = 0; i < 28; i++) {
-      const date = addDays(today, i - 28);
-      const common = {version: 1, timezone: 'Asia/Shanghai', dateLocked: true};
-      if (i % 2 === 0) store.importEnvelope({...common, id: 'test-weight-' + i, kind:'body',
-        occurredAt: date + 'T08:00:00+08:00', text:'体重', body:{weightKg:70}});
-      const text = dishes[i % dishes.length];
-      const record = store.importEnvelope({...common, id: 'test-meal-' + i, kind:'meal',
-        occurredAt: date + 'T12:00:00+08:00', text}).record;
-      const value = (n) => ({ low: n, high: n });
-      store.applyAnalysis(record.id, {summary:text, ingredients:[{name:text,foodId:null,grams:value(1000),assumption:'标签',
-        nutrition:{source:'label',basis:'测试标签',per100g:{kcal:value(233),protein:value(14),carbs:value(26),fat:value(8)}}}]},
-        'local', record.revision, true);
-    }
-    if (!store.energy.calibrationCheck().eligible) throw Error('测试档案缺少可采纳的建议');
-  } finally { store.close(); }
+  seedMealProfile(vault);
   const { extractedBundle } = JSON.parse(readFileSync('release/build.json', 'utf8'));
   app = await _electron.launch({ executablePath: path.join(extractedBundle, 'Contents/MacOS/BodyJournal'),
     env: {...process.env, HEALTH_TEST_VAULT:vault, HEALTH_DEMO:'0'} });

@@ -41,6 +41,20 @@
 
 iCloud 目录中的上述文件均为加密文件，由应用管理。两端数据库旁偶尔出现的 `-wal` 和 `-shm` 是 SQLite 自行维护的写入日志和共享索引。完整备份可在 Mac「连接与数据」中生成。
 
+## 已配对设备的续签与版本更新
+
+这套配置已在真机验证。Mac 使用 `~/Applications/AltServer-Local.app`，iPhone 使用 AltStore Classic，同一个 Apple 账号给 AltStore 和身体手记续签。
+
+1. 在这台 Mac 上双击 [启动本机续签服务](../scripts/ios/start-altserver-local.command)。这个入口按应用路径启动 Local 版。若官网版也在运行，会先正常退出官网版。保留已经验证的 Local 副本，跳过它的版本更新提示。
+2. **续签已装版本**时，解锁 iPhone，在 AltStore → My Apps 点 **Refresh All**。用 USB，或让手机和已开启 Wi-Fi 同步的 Mac 处于同一局域网。看到两项的有效期延长，即完成续签。
+3. **安装新功能**时，把本次发布的 `.ipa` 下载到 iPhone 的「文件」，在 **My Apps → 左上角 ＋** 选一次新包。用原账号覆盖安装，保留原有记录。之后继续按第 2 步续签。项目中最新构建始终位于 `release/BodyJournal-iPhone.ipa`。
+
+| 手机上看到的提示 | 这台 Mac 上的处理方式 |
+| --- | --- |
+| AltServer could not be found | 打开上面的启动入口，先用 USB 接上并解锁 iPhone，确认访达能看到手机，再点 Refresh All。无线使用时，在访达的 iPhone「通用」中勾选「接入 Wi-Fi 时显示此 iPhone」并应用。 |
+| A Mac with macOS version 10.13 or later is required… (−23782) | 这台设备曾在官网版 1.8.5 遇到此登录错误。重新打开上述 Local 入口，再用原 Apple 账号刷新。 |
+| 刷新成功，但界面仍是旧版 | 在 My Apps 用 ＋ 重新选择新版 IPA。普通刷新只延长当前已装版本的签名。 |
+
 ## 第一次安装，从 AltStore Classic 开始
 
 需要一台解锁的 iPhone（iOS 16 或更高版本）、一根能传数据的 USB 线，以及这台 Mac。两端的 iCloud Drive 使用同一个 Apple 账号。首次安装和第一次续签都可以一直插着 USB 线。

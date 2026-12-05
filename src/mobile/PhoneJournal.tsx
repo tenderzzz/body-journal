@@ -11,6 +11,8 @@ import {
   Scale,
   StickyNote,
   ImagePlus,
+  Camera,
+  ScanLine,
   FolderSync,
   Activity,
   TrendingUp,
@@ -256,7 +258,7 @@ function Editor({
     }
   };
   return (
-    <main className="phone-content">
+    <main className="phone-content record-editor">
       <button className="back" onClick={back}>
         <ArrowLeft />
         返回
@@ -371,10 +373,10 @@ function Editor({
               ) : (
                 <button
                   type="button"
-                  className="secondary"
+                  className="text scan-label"
                   onClick={() => setScanningLabel(true)}
                 >
-                  扫营养成分表
+                  <ScanLine aria-hidden="true" />扫营养成分表
                 </button>
               )}
             </>
@@ -445,6 +447,7 @@ function Editor({
             </div>
           )}
           {!base && ['meal', 'training', 'note'].includes(r.kind) && r.photos.length < 8 && (
+            <div className="photo-actions" role="group" aria-label="添加照片">
             <button
               type="button"
               className="secondary"
@@ -463,10 +466,8 @@ function Editor({
                 }
               }}
             >
-              拍照
+              <Camera aria-hidden="true" />拍照
             </button>
-          )}
-          {!base && ['meal', 'training', 'note'].includes(r.kind) && r.photos.length < 8 && (
             <button
               type="button"
               className="secondary"
@@ -487,9 +488,9 @@ function Editor({
                 }
               }}
             >
-              <ImagePlus />
-              添加照片（{r.photos.length}/8）
+              <ImagePlus aria-hidden="true" />从相册选取
             </button>
+            </div>
           )}
           {id.archive && (
             <div className="share-choice">
@@ -966,6 +967,7 @@ export function PhoneJournal() {
           <section className="timeline">
             <div className="day-heading">
               <h2>{trash ? '最近删除' : '时间线'}</h2>
+              <div className="timeline-actions">
               {!trash && <button className="text" onClick={() => setBatch(batch ? null : new Map())}>
                 {batch ? '取消选择' : '批量分析'}
               </button>}
@@ -979,6 +981,7 @@ export function PhoneJournal() {
                   </>
                 )}
               </button>
+              </div>
             </div>
             {!trash && <AnalysisQueuePanel queue={analysisQueue} rows={rows} open={setSelected} onError={setError} />}
             {!trash && (

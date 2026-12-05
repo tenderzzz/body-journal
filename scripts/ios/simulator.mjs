@@ -5,6 +5,8 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mealNames, seedMealProfile } from './meal-profile-fixture.mjs';
 import { checkMealSelection } from './check-meal-selection.mjs';
 import { checkRecordForms } from './check-record-forms.mjs';
 
@@ -44,7 +46,17 @@ async function verifyFormLayout(bundle) {
     path.join(assets, 'layout-check.js'),
     `
     let text = 'ok';
-    try { await (${checkRecordForms.toString()})(); await (${checkMealSelection.toString()})(); } catch (error) { text = String(error); }
+    const bridge = args => window.Capacitor.nativePromise('Journal','request',args);
+    async function capture(name) {
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await bridge({method:'personalSet',name:'libraryHash',doc:name});
+      for (let i=0;i<100;i++) {
+        if ((await bridge({method:'personalGet',name:'libraryHash'})).doc === 'captured-'+name) return;
+        await new Promise(r=>setTimeout(r,100));
+      }
+      throw Error('未生成截图 '+name);
+    }
+    try { await (${checkRecordForms.toString()})(); await (${checkMealSelection.toString()})(${JSON.stringify(mealNames)}, capture); } catch (error) { text = String(error); }
     const id = ${JSON.stringify(id)};
     const record = {id,kind:'note',text,occurredAt:new Date().toISOString(),timezone:'UTC',deleted:false,photos:[],portions:[]};
     await window.Capacitor.nativePromise('Journal','request',{method:'save',id,previous:0,doc:JSON.stringify({record,revision:1,replica:null})});
@@ -60,19 +72,35 @@ async function verifyFormLayout(bundle) {
   run('codesign', ['--force', '--sign', '-', bundle]);
   sim('terminate', udid, appId);
   sim('install', udid, bundle);
-  await open();
   const root = sim('get_app_container', udid, appId, 'data');
-  const db = path.join(root, 'Library/Application Support/BodyJournal/journal.sqlite');
-  for (let i = 0; i < 50; i++) {
-    const status = output('sqlite3', [
-      '-readonly',
-      db,
-      `SELECT json_extract(doc,'$.record.text') FROM journal WHERE id='${id}'`,
-    ]);
-    if (status === 'ok') return;
-    if (status) throw Error(status);
-    await setTimeout(1000);
-  }
+  const db = new DatabaseSync(path.join(root, 'Library/Application Support/BodyJournal/journal.sqlite'));
+  try {
+    const {library, rows} = seedMealProfile(path.join(work,'sample-vault'));
+    const localMeal = rows.find(row => row.record.kind === 'meal');
+    // An unsynced repeat and a separate food must not add entries to the published profile.
+    for (let day=0;day<2;day++) {
+      const occurredAt = new Date(Date.now()-day*86400000).toISOString();
+      rows.push({...localMeal,record:{...localMeal.record,id:'phone-only-'+day,text:'仅手机出现的荷包饭',occurredAt}});
+    }
+    db.exec('BEGIN');
+    const set = db.prepare('INSERT OR REPLACE INTO settings(id,value) VALUES(?,?)');
+    set.run('library',JSON.stringify(library));
+    const save = db.prepare('INSERT INTO journal(id,revision,doc) VALUES(?,?,?)');
+    for (const row of rows) save.run(row.record.id,row.revision,JSON.stringify(row));
+    db.exec('COMMIT');
+    await open();
+    for (let i=0;i<120;i++) {
+      const stage = db.prepare("SELECT value FROM settings WHERE id='libraryHash'").get()?.value;
+      if (['journal','meal','energy'].includes(stage)) {
+        sim('io',udid,'screenshot','release/iphone-'+stage+'.png');
+        set.run('libraryHash','captured-'+stage);
+      }
+      const status = db.prepare("SELECT json_extract(doc,'$.record.text') AS text FROM journal WHERE id=?").get(id)?.text;
+      if (status === 'ok') return;
+      if (status) throw Error(status);
+      await setTimeout(500);
+    }
+  } finally { db.close(); }
   throw Error('未收到 iOS 录入检查结果');
 }
 try {
