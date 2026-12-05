@@ -12,7 +12,12 @@ ObjC.import('AppKit')
 function run(args) {
   const target = args[0]
   const bundleID = 'com.rileytestut.AltServer'
-  const list = () => ObjC.deepUnwrap($.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundleID))
+  const list = () => {
+    const running = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bundleID)
+    const apps = []
+    for (let i = 0; i < running.count; i++) apps.push(running.objectAtIndex(i))
+    return apps
+  }
   const path = app => ObjC.unwrap(app.bundleURL.path)
   const official = list().filter(app => path(app) === '/Applications/AltServer.app')
   const other = list().filter(app => path(app) !== target && path(app) !== '/Applications/AltServer.app')
