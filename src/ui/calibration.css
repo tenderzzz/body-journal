@@ -1,0 +1,21 @@
+.calibration-card {
+  display: grid; gap: 16px; min-width: 0; padding: clamp(18px, 2.3vw, 26px);
+  border: 1px solid var(--journal-line, #dce3df); border-radius: 12px;
+  background: var(--paper, white); color: var(--journal-ink, #23372f); font-variant-numeric: tabular-nums;
+}
+.calibration-heading, .calibration-footer, .calibration-actions { display: flex; align-items: center; gap: 12px; }
+.calibration-icon { display: grid; flex: none; place-items: center; width: 30px; height: 30px; background: var(--journal-selection, #ebf2ed); color: var(--journal-accent, #276351); border-radius: 9px; }
+.calibration-card .calibration-heading h2 { margin: 0; padding: 0; color: inherit; font-size: 15px; font-weight: 650; line-height: 1.4; }
+.calibration-card p { margin: 0; line-height: 1.5; }
+.calibration-heading p, .calibration-footer p, .calibration-card small, .calibration-card dt { color: var(--journal-secondary, #55695f); font-size: 12px; }
+.calibration-card .calibration-readings { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); margin: 0; padding: 0; }
+.calibration-readings > div { min-width: 0; padding-inline-end: 10px; }
+.calibration-readings > div + div { padding-inline: clamp(12px, 2vw, 24px) 0; border-inline-start: 1px solid var(--journal-line, #dce3df); }
+.calibration-card dd { margin: 4px 0 0; font-size: clamp(23px,2.2vw,30px); font-weight: 600; line-height: 1.15; }
+.calibration-card dd small { display: inline-block; white-space: nowrap; font-weight: 450; }
+.calibration-footer { justify-content: space-between; flex-wrap: wrap; border-top: 1px solid var(--journal-line, #dce3df); padding-top: 13px; }
+.calibration-footer strong { font-size: 13px; font-weight: 600; }
+.calibration-actions { flex-wrap: wrap; gap: 8px; }
+.calibration-actions button { min-height: 38px; }
+.calibration-feedback { font-size: 13px; color: var(--journal-accent, #276351); }
+.calibration-feedback[role="alert"] { color: #9c3330; }

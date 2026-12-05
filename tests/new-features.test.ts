@@ -557,7 +557,8 @@ test('Feature 4: adaptive expenditure calibration smooths water spikes, preserve
     assert.equal(check.suggestedOffsetKcal, 150);
 
     // Adopt calibration -> applies from today, historical pastDay stays untouched!
-    store.energy.applyCalibration(now);
+    const adopted = store.energy.applyCalibration(now);
+    assert.equal(store.energy.applyCalibration(now).id, adopted.id);
     const pastAfter = mid(store.energy.day(pastDay).expenditure!);
     const todayAfter = mid(store.energy.day(today).expenditure!);
     assert.equal(pastAfter, pastBefore);

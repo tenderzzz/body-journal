@@ -11,6 +11,12 @@ on:
       - 'src/shared/device-*.ts'
       - 'src/shared/phone-insights.ts'
       - 'src/ui/SyncConflict.tsx'
+      - 'src/ui/CalibrationCard.tsx'
+      - 'src/ui/calibration.css'
+      - 'src/ui/EnergyOverview.tsx'
+      - 'src/ui/QuickMealPicker.tsx'
+      - 'src/ui/quick-meal.css'
+      - 'scripts/meal-calibration-smoke.mjs'
       - 'scripts/ios/**'
       - 'capacitor.config.json'
       - 'package-lock.json'
@@ -45,3 +51,8 @@ jobs:
           name: iPhone-simulator
           path: release/iphone-simulator.png
           if-no-files-found: error
+      - name: Verify native sync, meal selection and calibration in the packaged Mac app
+        run: |
+          npm test
+          npm run package
+          node scripts/meal-calibration-smoke.mjs

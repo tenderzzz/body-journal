@@ -206,6 +206,7 @@ export class EnergyStore extends EnergyReader{
     if(!check.eligible||check.suggestedOffsetKcal===null||check.impliedMaintenanceKcal===null||check.avgIntakeKcal===null||check.avgFormulaKcal===null||check.weightStartKg===null||check.weightEndKg===null||check.weightDeltaKg===null){
       throw new Error(check.reasons[0]??'近期记录尚不满足自动校准条件。');
     }
+    if(old.calibration?.offsetKcal===check.suggestedOffsetKcal)return old;
     const createdMs=Math.max(+now,(Date.parse(old.createdAt)||0)+1);
     const stamp=new Date(createdMs).toISOString();
     const anchor=old.baselineAnchor??this.fixedAnchor(old,today,now);

@@ -97,7 +97,7 @@ export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuick
   return <section className="meal-picker" aria-label="常吃快选">
     <div className="meal-search">
       <Search size={18} aria-hidden="true" />
-      <input type="search" aria-label="搜索常吃餐食" placeholder="搜索常吃餐食或食物" value={query}
+      <input type="search" aria-label="搜索常吃餐食" placeholder="搜索全部常吃餐食或食物" value={query}
         onChange={e => setQuery(e.currentTarget.value)}
         onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.preventDefault(); }} />
       {query && <button className="meal-icon" type="button" aria-label="清除搜索" onClick={() => setQuery('')}><X size={15} /></button>}

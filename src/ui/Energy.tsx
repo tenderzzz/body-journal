@@ -133,41 +133,12 @@ export function Energy({snapshot,run,onAsk,onSource,busy,section,date,setDate,on
     </section></div>
     </>}{section==='trend'&&<><section className="energy-section energy-history"><div className="energy-section-heading"><div><h2>近期趋势</h2><p className="small muted">实心圆表示餐食均已分析，空心圆表示还有待补充的记录。</p></div><select aria-label="能量趋势范围" value={period} onChange={e=>setPeriod(Number(e.target.value) as 7|30)}><option value={7}>最近7天</option><option value={30}>最近30天</option></select></div><div className="energy-legend"><span><i className="burn-band"/>消耗参考区间</span><span><i className="intake-dot"/>已记摄入</span><span><i className="target-line"/>固定目标</span></div><EnergyTrend days={view.days} onSelect={openDay}/><details><summary>查看每日明细</summary><div className="table-wrap"><table><thead><tr><th>日期</th><th>消耗参考 kcal</th><th>已记摄入 kcal</th><th>饮食／活动</th><th>目标 kcal</th></tr></thead><tbody>{[...view.days].reverse().map(day=><tr key={day.date}><td><button className="text-button" onClick={()=>openDay(day.date)}>{day.date}</button></td><td>{span(day.expenditure,'')}</td><td>{day.intake.kcal?span(day.intake.kcal,''):'—'}</td><td>{day.intake.complete?'已分析':'待补充'}／{day.activityComplete?'已分析':'待补充'}</td><td>{day.target?.kcal??'—'}</td></tr>)}</tbody></table></div></details></section>
     <section className="energy-section energy-week-review"><h2>近四周核对</h2><p className="small muted">按连续七天分组；摄入均值使用餐食均已分析的日期，缺失日不按零计算。体重少于三个测量日的区间仅展示已知部分。短期水分和记录遗漏会影响比较，仅在完整记录达标后才生成下方的消耗校准参考。</p><div className="table-wrap"><table><thead><tr><th>日期</th><th>体重中位数</th><th>饮食／活动已分析</th><th>日摄入均值</th><th>活动依据</th></tr></thead><tbody>{view.trendWeeks?.map(w=><tr key={w.from}><td>{w.from} 至 {w.to}</td><td>{w.weightMedian===null?'—':`${w.weightMedian.toFixed(1)} kg`}<small className="energy-week-note">{w.weightDays} 个测量日{w.weightDays<3?' · 待补充':''}</small></td><td>{w.mealCompleteDays}／7 天<br/>{w.activityCompleteDays}／7 天</td><td>{w.intakeMean?span(w.intakeMean):'—'}<small className="energy-week-note">基于 {w.intakeDays} 个已分析日</small></td><td>{w.activitySources.length?w.activitySources.join('、'):'暂无可用活动依据'}</td></tr>)}</tbody></table></div><p className="small muted">目标讨论仍要求同一目标执行21天、至少15天餐食已分析且每周至少三个体重记录日。{view.review.eligible?'当前记录满足讨论门槛，目标建议仍需你主动提问和采纳。':view.review.reasons.join('；')}</p></section>
-    {view.calibration&&<section className="energy-section" aria-label="个人消耗校准参考">
-      <div className="energy-section-heading">
-        <h2>个人消耗校准参考</h2>
-        {view.calibration.activeCalibration&&<span className="energy-source-tag">当前已启用：{view.calibration.activeCalibration.offsetKcal>=0?'+':''}{view.calibration.activeCalibration.offsetKcal} kcal/天</span>}
-      </div>
-      <p><strong>{view.calibration.conclusion}</strong></p>
-      {view.calibration.eligible&&view.calibration.weightStartKg!==null&&view.calibration.weightEndKg!==null&&view.calibration.weightDeltaKg!==null&&(
-        <p className="small muted">
-          依据区间 {view.calibration.from} 至 {view.calibration.to}（有效完整日 {view.calibration.validDays}/{view.calibration.windowDays} 天） · 平滑体重趋势 {view.calibration.weightStartKg.toFixed(1)} kg → {view.calibration.weightEndKg.toFixed(1)} kg（{view.calibration.weightDeltaKg>=0?'+':''}{view.calibration.weightDeltaKg.toFixed(2)} kg，滤除单日水分波动，按 7700 kcal/kg 折算） · 日均摄入约 {view.calibration.avgIntakeKcal} kcal · 公式日均约 {view.calibration.avgFormulaKcal} kcal。
-        </p>
-      )}
-      {!view.calibration.eligible&&view.calibration.reasons.length>1&&(
-        <ul className="small muted">{view.calibration.reasons.map((r,i)=><li key={i}>{r}</li>)}</ul>
-      )}
-      <p className="small muted">只有你主动点击「采纳校准」才会从今天起更新日常消耗基线，历史旧账保持当时的算法不变，且随时可一键恢复默认公式。</p>
-      <div className="button-row wrap">
-        {view.calibration.eligible&&view.calibration.suggestedOffsetKcal!==null&&Math.abs(view.calibration.suggestedOffsetKcal)>=10&&(
-          <button
-            className="button primary"
-            disabled={saving||view.calibration.activeCalibration?.offsetKcal===view.calibration.suggestedOffsetKcal}
-            onClick={()=>mutate('energy:calibrationApply',{},`已采纳个人消耗校准（${view.calibration!.suggestedOffsetKcal!>=0?'+':''}${view.calibration!.suggestedOffsetKcal} kcal/天），从今天起生效。`)}
-          >
-            {view.calibration.activeCalibration?.offsetKcal===view.calibration.suggestedOffsetKcal?'已采用该校准值':`采纳校准（${view.calibration.suggestedOffsetKcal>=0?'+':''}${view.calibration.suggestedOffsetKcal} kcal/天 · 今日生效）`}
-          </button>
-        )}
-        {view.calibration.activeCalibration&&(
-          <button
-            className="button secondary"
-            disabled={saving}
-            onClick={()=>mutate('energy:calibrationReset',{},'已从今天起恢复默认公式估算，历史记录保持不变。')}
-          >
-            恢复默认公式
-          </button>
-        )}
-      </div>
+    {view.calibration && <section className="energy-section" aria-label="校准计算依据">
+      <h2>校准计算依据</h2>
+      <p>{view.calibration.from} 至 {view.calibration.to} · 完整记录 {view.calibration.validDays}/{view.calibration.windowDays} 天</p>
+      {view.calibration.eligible && view.calibration.weightStartKg !== null && view.calibration.weightEndKg !== null
+        ? <p className="small muted">平滑体重趋势 {view.calibration.weightStartKg.toFixed(1)} → {view.calibration.weightEndKg.toFixed(1)} kg，日均摄入约 {view.calibration.avgIntakeKcal} kcal。</p>
+        : <ul className="small muted">{view.calibration.reasons.map(reason=><li key={reason}>{reason}</li>)}</ul>}
     </section>}
     </>}{section==='targets'&&<><section className="energy-section"><details open={view.proposals.some(p=>p.status==='pending')} className="energy-secondary-details"><summary>饮食与训练建议</summary><h2 className="visually-hidden">从一个具体问题开始</h2><div className="energy-questions">{[[d.date===view.today?'今天怎么吃？':'这天的饮食怎么看？',d.date===view.today?'结合当前能量和蛋白质目标，给出下一餐的可选搭配，并说明缺少的记录会怎样影响判断。':'复盘所选日期的饮食与当时的目标，说明可调整的选择和记录缺失，不把历史摄入当作今天已吃。'],['下一次怎么练？','给出下一次训练建议，结合既有训练轮转、可比记录、恢复状态和疼痛信息。'],['目标需要调整吗？','检查饮食目标是否需要调整，说明三周体重趋势、记录覆盖、训练表现和不确定性；未满足条件时只解释，不生成数值调整。']].map(([label,q])=><button key={label} disabled={busy} onClick={()=>ask(q)}><span>{label}</span><ArrowUpRight size={17}/></button>)}</div><p className="small muted">仅点击提问时调用已连接的模型。目标调整参考：近21天 {view.review.completeDays} 天餐食已分析；三周有效体重记录分别为 {view.review.weeklyWeights.map(w=>w.days).join('／')} 天。</p>{!view.review.eligible&&<details><summary>还需要哪些记录</summary><ul>{view.review.reasons.map(r=><li key={r}>{r}</li>)}</ul></details>}
     {view.proposals.slice().reverse().slice(0,8).map(p=><div className="energy-proposal" key={p.id}><div><strong>每日目标建议：{p.kcal} kcal</strong><p>{p.reason}</p><small>{p.status==='undone'?'已撤销':p.status==='applied'?'已采纳':p.stale?'依据已变化，请重新提问':'待你采纳；采纳后次日生效'}</small></div>{p.status==='pending'&&<button className="button secondary" disabled={saving||p.stale} onClick={()=>mutate('energy:goalApply',{id:p.id},'已采纳建议，新的目标从明天生效。')}>采纳建议</button>}</div>)}
