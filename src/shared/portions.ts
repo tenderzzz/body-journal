@@ -1,6 +1,6 @@
 import type { Ingredient, HealthRecord } from './types';
 import type { Portion } from './device-sync';
-import { ingredientAmount } from './food';
+import { ingredientAmount, isDishTemplateIngredient } from './food';
 function portionOf(i: Ingredient): Portion {
   const { low, high, unit } = ingredientAmount(i);
   return {
@@ -17,6 +17,7 @@ export function editedPortions(old: HealthRecord, items: Ingredient[]): Portion[
   const confirmed = confirmedPortions(old),
     before = (old.analysis?.ingredients ?? []).map(portionOf);
   return items
+    .filter(i => !(isDishTemplateIngredient(i) && i.userCorrected === false))
     .map(portionOf)
     .filter(
       (p) =>

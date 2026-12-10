@@ -1,4 +1,5 @@
 import {parseAnalysisOutput,finishRecordAnalysis,withActivityOverrides} from './record-analysis';
+import {refineQuickMealRecord} from '../../src/shared/quick-meals';
 import {MacReplicas,confirmedPortions,editedPortions,applyPortions} from './device-records';
 import {historyResult,type HistoryResult} from '../../src/shared/personal-library';
 import {detailOf} from '../../src/shared/record-detail';
@@ -356,7 +357,7 @@ export class HealthStore {
     return this.transaction(()=>this.applyAnalysisAtomic(id,value,engine,expectedRevision,manualMeal,modelRun));
   }
   private applyAnalysisAtomic(id:string,value:unknown,engine:Analysis['engine'],expectedRevision:number,manualMeal=false,modelRun?:ModelRun):HealthRecord {
-    const old=this.record(id); if(old.revision!==expectedRevision) throw new Error('分析期间记录已修改，本次结果未覆盖新内容，请重新分析。'); if(old.deleted) throw new Error('记录已删除');
+    const saved=this.record(id), old=refineQuickMealRecord(saved); if(old.revision!==expectedRevision) throw new Error('分析期间记录已修改，本次结果未覆盖新内容，请重新分析。'); if(old.deleted) throw new Error('记录已删除');
     let {a,normalized}=parseAnalysisOutput(old,value,engine);
     // 分析结果里附带的长期记忆（补剂标签、记法、偏好等）：先校验原文依据与数字，再自动保存。
     const pendingChanges=a.memoryChanges??[];
@@ -396,7 +397,7 @@ export class HealthStore {
     }
     const proposed=(a.memories??[]).map(m=>memoryInputSchema.parse({kind:m.kind,text:m.text,startsAt:old.occurredAt,expiresAt:m.kind==='state'?(m.expiresAt??new Date(Date.parse(old.occurredAt)+7*86400000).toISOString()):null,sourceIds:[id],evidence:[old.text.includes(m.text)?{quote:m.text,origin:'record',recordId:id,recordRevision:old.revision+1,at:old.occurredAt}:{quote:'',origin:'unknown'}],active:true,confirmed:false}));
     const {analysis,status}=finishRecordAnalysis(this,old,a,engine,manualMeal,modelRun);
-    const r=this.commitRevision(old,{...old,...(manualMeal?{userPortions:editedPortions(old,analysis.ingredients??[])}:{}),analysis,analysisPending:false,analysisError:undefined,analysisAttemptedRevision:old.revision+1,status},{skipInvalidate:analysis.memoryReceipt?.map(m=>m.id)??[],userEdit:manualMeal});
+    const r=this.commitRevision(saved,{...old,...(manualMeal?{userPortions:editedPortions(old,analysis.ingredients??[])}:{}),analysis,analysisPending:false,analysisError:undefined,analysisAttemptedRevision:old.revision+1,status},{skipInvalidate:analysis.memoryReceipt?.map(m=>m.id)??[],userEdit:manualMeal});
     for(const m of proposed) this.saveMemory(m);
     return r;
   }

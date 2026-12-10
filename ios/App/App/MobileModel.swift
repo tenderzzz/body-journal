@@ -5,6 +5,10 @@ import Network
 import SafariServices
 import Security
 
+private final class ModelTaskReference: @unchecked Sendable {
+  weak var task: URLSessionTask?
+}
+
 // The authorization server requires an IPv4 loopback redirect, including on phones.
 final class MobileModel: NSObject, SFSafariViewControllerDelegate, URLSessionTaskDelegate {
   private var listener: NWListener?
@@ -14,14 +18,15 @@ final class MobileModel: NSObject, SFSafariViewControllerDelegate, URLSessionTas
   private var redirect = ""
   private var state = ""
   private var connections: [NWConnection] = []
-  private lazy var session: URLSession = {
+  private lazy var session = makeSession()
+  private func makeSession() -> URLSession {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 90
     config.timeoutIntervalForResource = 240
     config.urlCache = nil
     config.httpShouldSetCookies = false
     return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-  }()
+  }
   private let routes = [
     "keys": "https://auth.openai.com/.well-known/jwks.json",
     "token": "https://auth.openai.com/api/accounts/oauth/token",
@@ -122,12 +127,33 @@ final class MobileModel: NSObject, SFSafariViewControllerDelegate, URLSessionTas
           req.setValue(route == "token" ? "application/x-www-form-urlencoded" : "application/json", forHTTPHeaderField: "Content-Type")
           req.httpBody = Data(body.utf8)
         }
-        session.dataTask(with: req) { data, response, error in
-          if let error { call.reject(error.localizedDescription); return }
+        let fresh = call.getBool("freshConnection") == true
+        let connection = fresh ? makeSession() : session
+        let ref = ModelTaskReference()
+        let task = connection.dataTask(with: req) { data, response, error in
+          if fresh { connection.finishTasksAndInvalidate() }
+          if let failure = error as NSError? {
+            var code: String?
+            if failure.domain == NSURLErrorDomain {
+              code = "NSURLError:\(failure.code)"
+              // Only a pre-upload handshake can be safely replayed. Ambiguous delivery
+              // or a trust failure remains a manual retry, including on a fresh session.
+              if failure.code == NSURLErrorSecureConnectionFailed,
+                failure.userInfo[NSURLErrorFailingURLPeerTrustErrorKey] == nil,
+                let task = ref.task, task.countOfBytesSent == 0, task.countOfBytesReceived == 0,
+                task.response == nil, response == nil {
+                code = "MODEL_TLS_UNSENT"
+              }
+            }
+            call.reject(failure.localizedDescription, code)
+            return
+          }
           guard let response = response as? HTTPURLResponse, let data, data.count <= 16 * 1024 * 1024,
             let body = String(data: data, encoding: .utf8) else { call.reject("服务响应无效。"); return }
           call.resolve(["status": response.statusCode, "body": body])
-        }.resume()
+        }
+        ref.task = task
+        task.resume()
       default: throw JournalFailure("未知的模型操作。")
       }
     } catch { call.reject(error.localizedDescription) }

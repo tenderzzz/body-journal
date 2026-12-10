@@ -6,11 +6,41 @@ import {
   FOOD_UNIT_NAMES,
   foodServingLabel,
   ingredientAmount,
+  isDishTemplateIngredient,
   labelBasisOf,
 } from './food';
 import type { CommonDish, FoodPreset, HealthRecord, Ingredient, Macro, Memory, Range } from './types';
 
 export const QUICK_MEAL_RATIOS = [0.5, 0.75, 1, 1.25, 1.5] as const;
+export const QUICK_MEAL_ASSUMPTION = '常吃餐食的默认分量取自模板，可结合本餐备注和照片重新估算。';
+const oldPhoneAssumption = '录入时直接选用常吃模板或标签并确认分量，独立保存本餐营养。';
+const oldMacAssumption = '录入时直接确认常吃模板与分量，独立保存本餐营养。';
+
+/** Older captures marked every template quantity as a manual correction. Only unlock an original capture. */
+export function refineQuickMealRecord(record: HealthRecord): HealthRecord {
+  const a = record.analysis;
+  if (record.kind !== 'meal' || a?.engine !== 'local' || !a.ingredients?.length) return record;
+  // Phone captures computed the analysis before assigning createdAt. Desktop creates the
+  // record at revision 1 and applies the template at revision 2. Later manual edits stay locked.
+  const originalPhone = Date.parse(a.at) <= Date.parse(record.createdAt) && a.assumptions.includes(oldPhoneAssumption);
+  const originalMac = record.revision === 2 && a.assumptions.includes(oldMacAssumption);
+  if (!originalPhone && !originalMac) return record;
+  const estimates = new Set<string>();
+  const ingredients = a.ingredients.map(item => {
+    if (!isDishTemplateIngredient(item) || !item.userCorrected || item.consumedFraction ||
+      item.assumption.includes('按常吃基准 ')) return item;
+    estimates.add(item.name);
+    return { ...item, userCorrected: false, portionSource: 'estimated' as const, portionEvidence: undefined };
+  });
+  if (!estimates.size) return record;
+  const confirmed = new Set(ingredients.filter(item => item.userCorrected).map(item => item.name));
+  return {
+    ...record,
+    analysis: { ...a, ingredients, assumptions: a.assumptions.map(s =>
+      s === oldPhoneAssumption || s === oldMacAssumption ? QUICK_MEAL_ASSUMPTION : s) },
+    userPortions: record.userPortions?.filter(p => !estimates.has(p.name) || confirmed.has(p.name)),
+  };
+}
 
 export type QuickMealOption = {
   kind: 'dish' | 'food';
@@ -61,8 +91,9 @@ export function normalizeTemplateIngredient(raw: Ingredient): Ingredient {
     ...(amt ? { amount: amt } : {}),
     consumedFraction: undefined,
     excludedFromTotal: undefined,
-    userCorrected: true,
-    portionSource: 'reported',
+    userCorrected: false,
+    portionSource: 'estimated',
+    portionEvidence: undefined,
   };
 }
 
@@ -98,14 +129,15 @@ export function scaleQuickIngredient(base: Ingredient, totalFactor: number): Ing
     : undefined;
   const ratioNote =
     Math.abs(f - 1) >= 0.01 ? `（按常吃基准 ${Math.round(f * 100)}% 分量计入）` : '';
+  const templateEstimate = isDishTemplateIngredient(clone) && !ratioNote;
   return {
     ...clone,
     grams,
     ...(amount ? { amount } : {}),
     consumedFraction: undefined,
     excludedFromTotal: undefined,
-    userCorrected: true,
-    portionSource: 'reported',
+    userCorrected: !templateEstimate,
+    portionSource: templateEstimate ? 'estimated' : 'reported',
     assumption: `${clone.assumption || '常吃快选录入'}${ratioNote}`.slice(0, 600),
   };
 }

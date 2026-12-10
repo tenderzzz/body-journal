@@ -19,7 +19,7 @@ import { splitHistorical } from './core/parser';
 import { needsAnalysis } from '../src/shared/stats';
 import { envelopeSchema, idSchema, ingredientSchema, readableError, memoryInputSchema } from './core/validation';
 import { commonDishesFromRecords } from '../src/shared/dishes';
-import { buildQuickMealOptions } from '../src/shared/quick-meals';
+import { buildQuickMealOptions, QUICK_MEAL_ASSUMPTION } from '../src/shared/quick-meals';
 import { ChatGPTAuth, type SecretStorage } from './ai/auth';
 import type {NetworkFetch} from './ai/network';
 import { AssistantService } from './ai/service';
@@ -112,7 +112,7 @@ async function invoke(action:string,payload:any) {
     case 'record:create':{const input=z.object({kind:z.enum(['meal','training','body','note']),text:z.string().max(100000),occurredAt:timeSchema,dateLocked:z.boolean().optional(),body:bodySchema.optional(),attachmentTokens:z.array(z.string()).max(8).default([]),ingredients:z.array(ingredientSchema).max(40).optional(),summary:z.string().max(500).optional()}).parse(payload);const images=input.attachmentTokens.map(t=>{const a=attachments.get(t);if(!a)throw new Error('图片选择已过期，请重新选择');return a;});const e={version:1,id:randomUUID(),kind:input.kind,text:input.text,occurredAt:input.occurredAt,dateLocked:input.dateLocked,timezone:store.getSettings().timezone,body:input.body,attachments:images};const r=store.transaction(()=>{
         const record=store.importEnvelope(e).record;
         if(input.kind!=='meal'||!input.ingredients?.length)return record;
-        return store.applyAnalysis(record.id,{summary:input.summary||'按常吃模板快速录入',questions:[],assumptions:['录入时直接确认常吃模板与分量，独立保存本餐营养。'],ingredients:input.ingredients},'local',record.revision,true);
+        return store.applyAnalysis(record.id,{summary:input.summary||'按常吃模板快速录入',questions:[],assumptions:[QUICK_MEAL_ASSUMPTION],ingredients:input.ingredients},'local',record.revision,true);
       });for(const t of input.attachmentTokens)attachments.delete(t);emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
     case 'record:update':{const id=idSchema.parse(payload.id);const r=store.revise(id,{text:payload.text,occurredAt:payload.occurredAt,body:payload.body,deleted:payload.deleted,followup:payload.followup},z.number().int().parse(payload.revision));emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}
     case 'record:activityUpdate':{const r=store.updateActivity(payload);emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});return r;}

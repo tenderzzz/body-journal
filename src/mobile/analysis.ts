@@ -13,6 +13,7 @@ import { detailOf } from '../shared/record-detail';
 import { newDeviceUUID, type PhoneRecord } from '../shared/device-sync';
 import type { HealthRecord, Analysis, Food, Ingredient, Memory, SetEntry } from '../shared/types';
 import { foodProductId } from '../shared/food';
+import { QUICK_MEAL_ASSUMPTION, refineQuickMealRecord } from '../shared/quick-meals';
 import type { PersonalLibrary } from '../shared/personal-library';
 import type { MobileModels } from './models';
 import { stamp, type Row, type PhoneJournalModel } from './journal';
@@ -142,7 +143,7 @@ export class PhoneAnalysis {
   private pending = new Map<string, Promise<Row>>();
   constructor(
     private phone: PhoneJournalModel,
-    private models: MobileModels,
+    private models: Pick<MobileModels, 'infer'>,
   ) {}
   analyze(row: Row, photos: number[]) {
     const existing = this.pending.get(row.record.id);
@@ -176,7 +177,7 @@ export class PhoneAnalysis {
       {
         summary,
         questions: [],
-        assumptions: ['录入时直接选用常吃模板或标签并确认分量，独立保存本餐营养。'],
+        assumptions: [QUICK_MEAL_ASSUMPTION],
         ingredients,
       },
       'local',
@@ -205,7 +206,7 @@ export class PhoneAnalysis {
   }
   private async run(row: Row, photos: number[]) {
     const r = row.record,
-      source = healthRecord(r);
+      source = refineQuickMealRecord(healthRecord(r));
     if (r.deleted || !['meal', 'training'].includes(r.kind)) throw Error('请选择一条有效餐食或训练记录。');
     const [catalog, library, rawRows, localFoods] = await Promise.all([
       loadCatalog(),
@@ -256,7 +257,7 @@ export class PhoneAnalysis {
       updatedAt: new Date().toISOString(),
     };
     try {
-      return await this.phone.save({ ...r, detail: detailOf(current) }, stamp(row));
+      return await this.phone.save({ ...r, portions: source.userPortions ?? r.portions, detail: detailOf(current) }, stamp(row));
     } catch (error) {
       const latest = (await this.phone.rows()).find((v) => v.record.id === r.id);
       if (!latest || stamp(latest) === stamp(row)) throw error;
@@ -271,7 +272,7 @@ export class PhoneAnalysis {
     }
   }
   async correct(row: Row, update: { food: number; fraction: number } | { sets: SetEntry[] }) {
-    const source = healthRecord(row.record),
+    const source = refineQuickMealRecord(healthRecord(row.record)),
       prior = source.analysis;
     if (!prior || source.deleted) throw Error('请先分析记录。');
     let changes: Partial<Analysis>;

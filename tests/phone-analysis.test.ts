@@ -7,12 +7,14 @@ import path from 'node:path';
 import { PhoneJournalModel, stamp, type JournalBridge } from '../src/mobile/journal';
 import { PhoneAnalysis, healthRecord } from '../src/mobile/analysis';
 import { PhoneAnalysisQueue } from '../src/mobile/analysis-queue';
+import { normalizeTemplateIngredient, pickQuickMeal, materializePicks } from '../src/shared/quick-meals';
 import { localInsights } from '../src/mobile/local-insights';
 import { detailOf } from '../src/shared/record-detail';
 import { heads, type PhoneRecord } from '../src/shared/device-sync';
 import { HealthStore } from '../electron/core/store';
 import { FoodCatalog } from '../electron/core/nutrition';
 import type { MobileModels } from '../src/mobile/models';
+import { PhoneModelNetworkError } from '../src/mobile/models';
 import { exchange } from '../src/shared/device-exchange';
 import { migrationPreview, confirmMigration, PersonalSync } from '../electron/core/personal-library';
 import { pullLibrary, validateLibrary } from '../src/shared/personal-library';
@@ -85,6 +87,44 @@ const response = (value: unknown) => ({
   text: JSON.stringify(value),
 });
 const output = { summary: '熟米饭', ingredients: [rice], questions: [], assumptions: [] };
+test('quick dish refinement retries the same saved meal with its note and selected photo, including 0.9.5 records', async () => {
+  for (const legacy of [false, true]) {
+    const { phone } = rig(randomUUID());
+    const dishId = 'dish:' + randomUUID();
+    const r = record('食堂午餐\n今天米饭比平时少');
+    r.photos = [{ hash: 'a'.repeat(64), bytes: 100, mime: 'image/jpeg' }];
+    let offline = true;
+    const service = new PhoneAnalysis(phone, { async infer(_: string, prompt: string, images: string[]) {
+      const { record: input } = JSON.parse(prompt);
+      assert.equal(input.text, r.text);
+      assert.deepEqual(images, ['data:image/png;base64,fixture']);
+      assert.equal(input.previousIngredients[0].grams.low, 200);
+      assert.ok(!input.previousIngredients[0].userCorrected);
+      if (offline) throw Error('模拟连接失败');
+      return response({ ...output, ingredients: [{ ...rice, grams: { low: 100, high: 100 } }] });
+    }});
+    const picked = materializePicks([pickQuickMeal(dishId, '食堂午餐', [normalizeTemplateIngredient(rice)])], 1, new FoodCatalog(data.foods));
+    const initial = await service.buildLocalMeal(r, picked.ingredients);
+    if (legacy) {
+      const a = initial.detail!.analysis!;
+      a.at = initial.detail!.createdAt;
+      a.assumptions = ['录入时直接选用常吃模板或标签并确认分量，独立保存本餐营养。'];
+      a.ingredients![0] = { ...a.ingredients![0], userCorrected: true, portionSource: 'reported' };
+      initial.portions = [{ name: rice.name, amount: rice.grams, unit: 'g' }];
+    }
+    const saved = await phone.save(initial, null, [0]);
+    const persisted = await phone.row(r.id);
+    await assert.rejects(service.analyze(saved, [0]), /模拟连接失败/);
+    assert.deepEqual(await phone.row(r.id), persisted);
+    offline = false;
+    const refined = (await service.analyze(saved, [0])).record;
+    assert.equal(refined.detail!.analysis!.ingredients![0].grams.low, 100);
+    assert.equal(refined.detail!.analysis!.ingredients![0].quickMealSourceId, dishId);
+    assert.deepEqual(refined.portions, []);
+    assert.equal(refined.detail!.analysis!.macros!.kcal.low, initial.detail!.analysis!.macros!.kcal.low / 2);
+    assert.equal((await phone.rows()).length, 1);
+  }
+});
 test('phone queue accepts more work while running, deduplicates, isolates failure and respects edits', async () => {
   const { phone } = rig(randomUUID());
   const rows = await Promise.all(['甲', '乙', '丙', '丁'].map((s) => phone.save(record(s), null)));
@@ -109,6 +149,46 @@ test('phone queue accepts more work while running, deduplicates, isolates failur
   assert.deepEqual(calls, ['甲', '乙', '丁']);
   assert.deepEqual(queue.snapshot().jobs.map((j) => j.state), ['done', 'failed', 'failed', 'done']);
   assert.match(queue.snapshot().jobs[2].message!, /修改/);
+});
+test('a failed model connection holds the next meal and retry retains the selected photo', async () => {
+  const { phone } = rig(randomUUID());
+  const r = record();
+  r.photos = ['1','2'].map(id => ({ hash:id.repeat(64), bytes:100, mime:'image/jpeg' }));
+  const first = await phone.save(r, null), second = await phone.save(record(), null);
+  let connected = false;
+  const queue = new PhoneAnalysisQueue(phone, { async analyze(row, photos) {
+    if (row.record.id === first.record.id) assert.deepEqual(photos,[1]);
+    if (!connected) throw new PhoneModelNetworkError('安全连接失败');
+    return row;
+  } });
+  queue.setActive(true);
+  await queue.enqueue([{row:first, photos:[1]}, {row:second, photos:[]}]);
+  await queue.whenIdle();
+  assert.deepEqual(queue.snapshot().jobs.map(job => job.state), ['failed', 'waiting']);
+  assert.deepEqual(queue.snapshot().jobs[0].photos,[r.photos[1].hash]);
+  connected = true;
+  await queue.enqueue([{row:first, photos:[1]}]);
+  await queue.whenIdle();
+  assert.deepEqual(queue.snapshot().jobs.map(job => job.state), ['done', 'done']);
+});
+test('refining a quick meal respects an adjusted serving, a later manual edit and an omitted confirmed item', async () => {
+  const { phone } = rig(randomUUID());
+  const service = new PhoneAnalysis(phone, { async infer() {
+    return response({ ...output, ingredients: [{ ...rice, grams:{low:60,high:60} }] });
+  } });
+  const pick = pickQuickMeal('dish:fixture', '套餐', [
+    normalizeTemplateIngredient(rice), normalizeTemplateIngredient({...rice, name:'另一份配菜'}),
+  ]);
+  pick.items[1].scale = 0.5;
+  const meal = materializePicks([pick], 1, new FoodCatalog(data.foods));
+  const first = await phone.save(await service.buildLocalMeal(record(), meal.ingredients), null);
+  assert.deepEqual(first.record.portions.map(p => p.name), ['另一份配菜']);
+  const edited = await service.correct(first, {food:0, fraction:0.5});
+  const refined = (await service.analyze(edited, [])).record;
+  assert.deepEqual(refined.detail!.analysis!.ingredients!.map(i => [i.name,i.grams.low,i.consumedFraction?.low]), [
+    [rice.name,200,0.5], ['另一份配菜',100,undefined],
+  ]);
+  assert.equal(refined.portions.length, 2);
 });
 test('reopening a phone queue resumes waiting work and leaves an interrupted request for explicit retry', async () => {
   const { phone } = rig(randomUUID());

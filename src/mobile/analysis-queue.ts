@@ -1,6 +1,7 @@
 import { heads } from '../shared/device-sync';
 import type { PhoneAnalysis } from './analysis';
 import type { PhoneJournalModel, Row } from './journal';
+import { PhoneModelNetworkError } from './models';
 
 export type AnalysisJob = {
   id: string;
@@ -60,9 +61,12 @@ export class PhoneAnalysisQueue {
   }
   private async restore() {
     const stored = await this.phone.analysisQueue();
-    const jobs = stored.map((job): AnalysisJob => job.state === 'running'
-      ? {...job, state:'failed', message:'上次分析中断。可先查看记录，再决定是否重试。'}
-      : job);
+    const jobs = stored.map((job): AnalysisJob => {
+      if (job.state === 'running') return {...job, state:'failed', message:'上次分析中断。可先查看记录，再决定是否重试。'};
+      if (job.state === 'failed' && job.message?.includes('A TLS error caused the secure connection to fail'))
+        return {...job, message:'上次与模型的安全连接失败。可直接重试这条记录，仍失败时请切换网络或检查手机代理。'};
+      return job;
+    });
     if (jobs.some((job, i) => job !== stored[i])) await this.phone.saveAnalysisQueue(jobs);
     this.publish(jobs);
   }
@@ -145,7 +149,8 @@ export class PhoneAnalysisQueue {
       } catch (error) {
         const message = (error as Error).message;
         outcome = {...job, state:'failed', message};
-        serviceHalt = /模型连接已失效|额度不足|余额不足|暂时受限|无法使用共享订阅额度|请先在.*配置|网络连接|offline/i.test(message);
+        serviceHalt = error instanceof PhoneModelNetworkError ||
+          /模型连接已失效|额度不足|余额不足|暂时受限|无法使用共享订阅额度|请先在.*配置|网络连接|offline/i.test(message);
       }
       await this.update((jobs) => jobs.map((j) => j === job ? outcome : j));
       if (saved) for (const listener of this.saved) listener(saved);

@@ -36,6 +36,23 @@ type Preference = {
   tests: Partial<Record<Provider, string>>;
 };
 const settingsKey = 'bodyjournal.model.preferences.v1';
+const modelHosts: Record<string, string> = {
+  token: 'auth.openai.com', keys: 'auth.openai.com', models: 'api.openai.com', responses: 'api.openai.com',
+  deepseek: 'api.deepseek.com', gemini: 'generativelanguage.googleapis.com', geminiModels: 'generativelanguage.googleapis.com',
+};
+export class PhoneModelNetworkError extends Error {}
+
+function networkFailure(error: unknown, route: string) {
+  const code = (error as { code?: string } | null)?.code;
+  const host = modelHosts[route];
+  if (code === 'MODEL_TLS_UNSENT' || code === 'NSURLError:-1200')
+    return new PhoneModelNetworkError(`安全连接失败（${host}）。请切换 Wi-Fi 或蜂窝网络，或检查手机代理后重试。`);
+  if (/^NSURLError:-(?:120[1-6]|1022)$/.test(code ?? ''))
+    return new PhoneModelNetworkError(`此连接未通过系统安全校验（${host}）。请检查手机日期、证书和代理后重试。`);
+  if (/^NSURLError:-(?:1001|1003|1004|1005|1006|1009)$/.test(code ?? ''))
+    return new PhoneModelNetworkError(`网络连接未完成（${host}）。请检查网络和手机代理后重试。`);
+  return error;
+}
 export class MobileModels {
   constructor(private phone: Pick<PhoneJournalModel, 'call'>) {}
   settings(): Preference {
@@ -82,13 +99,17 @@ export class MobileModels {
     this.configure({ models: [], model: '', tests: { ...this.settings().tests, chatgpt: undefined } });
   }
   private async request(route: string, body?: string, bearer?: string, model?: string) {
-    const reply = await this.phone.call<{ status: number; body: string }>('modelFetch', {
-      route,
-      body,
-      bearer,
-      ...(model ? { model } : {}),
-    });
-    return new Response(reply.body, { status: reply.status });
+    const args = { route, body, bearer, ...(model ? { model } : {}) };
+    const send = (freshConnection: boolean) => this.phone.call<{ status: number; body: string }>(
+      'modelFetch', freshConnection ? { ...args, freshConnection: true } : args,
+    );
+    try {
+      const reply = await send(false).catch(async (error: unknown) => {
+        if ((error as { code?: string } | null)?.code !== 'MODEL_TLS_UNSENT') throw error;
+        return send(true);
+      });
+      return new Response(reply.body, { status: reply.status });
+    } catch (error) { throw networkFailure(error, route); }
   }
   private async token(params: Record<string, string>): Promise<Token> {
     const r = await this.request('token', new URLSearchParams({ ...params, resource }).toString());

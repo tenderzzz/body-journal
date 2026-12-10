@@ -3,6 +3,8 @@ import type { FoodCatalog } from '../core/nutrition';
 import { matchDish, dishNameSimilarity } from '../../src/shared/dishes';
 import { journalDay } from '../../src/shared/dates';
 import { mealSlot } from '../../src/shared/meals';
+import { refineQuickMealRecord } from '../../src/shared/quick-meals';
+import { isDishTemplateIngredient } from '../../src/shared/food';
 export type PromptData = {
   record: (id: string) => HealthRecord;
   records: () => HealthRecord[];
@@ -13,7 +15,7 @@ export type PromptData = {
   memoryContext: (purpose: 'meal' | 'training', query: string, at: Date) => { items: Memory[] };
 };
 export function recordPrompt(data: PromptData, id: string) {
-  const r = data.record(id),
+  const r = refineQuickMealRecord(data.record(id)),
     previousAnalysis =
       r.kind === 'meal'
         ? r.analysis?.ingredients?.length
@@ -142,6 +144,9 @@ export function recordPrompt(data: PromptData, id: string) {
       attachments: r.attachments.map((a) => ({ sha256: a.sha256, name: a.name })),
       body: r.body,
       previousIngredients: previousAnalysis?.ingredients,
+      quickMealGuidance: previousAnalysis?.ingredients?.some(isDishTemplateIngredient)
+        ? '用常吃模板作起点，结合本餐备注与所选照片增减食材、修正分量和用油。若有总价和单价，先确定计价范围，再估算对应重量。保留人工修正和个人标签，未变的食材沿用原依据。'
+        : undefined,
       followups: r.followups?.map(({ answer, questions, at }) => ({ answer, questions, at })),
       previousAnalysis: previousAnalysis
         ? {

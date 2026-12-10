@@ -114,6 +114,9 @@ export function matchFoodPreset(presets:FoodPreset[],name:string,productId?:stri
  return exact.length===1?exact[0]:undefined;
 }
 export function ingredientIdentity(item:Ingredient):string {return item.productId??`${normalizeFoodName(item.name)}|${item.foodState??'unknown'}|${item.compositionGroup??''}`;}
+export function isDishTemplateIngredient(item: Ingredient): boolean {
+ return /^(dish|recent):/.test(item.quickMealSourceId ?? '');
+}
 /** An explicit, single-drink order retains the merchant, recipe and size exactly as entered. */
 export function standaloneDrinkName(text:string,items:readonly Ingredient[]):string|undefined {
  const name=text.trim();
@@ -139,13 +142,26 @@ export function applyFoodPreset(item:Ingredient,preset:FoodPreset):Ingredient {
 /** User corrections are matched by identity, never by array position. */
 export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPreset[],options:{previous?:Ingredient[];manual?:boolean;text?:string;attachHashes?:string[]}={}):Ingredient[] {
  const corrections=(options.previous??[]).filter(i=>i.userCorrected),corrected=new Map(corrections.map(i=>[ingredientIdentity(i),i]));
+ const retained = new Set<Ingredient>();
  const nameIdentity=(i:Ingredient)=>`${normalizeFoodName(i.name)}|${i.foodState??'unknown'}|${i.compositionGroup??''}`;
  const orderName=standaloneDrinkName(options.text??'',ingredients);
  const orderPreset=orderName?matchDrinkOrderPreset(presets,orderName):undefined;
  const prepared=ingredients.map(input=>{
   const sameName=corrections.filter(i=>nameIdentity(i)===nameIdentity(input)&&(!input.productId||i.productId===input.productId));
   const previous=corrected.get(ingredientIdentity(input))??(sameName.length===1?sameName[0]:undefined);
-  let item=options.manual?{...input,userCorrected:true,portionSource:input.portionSource??'reported' as const}:previous?{...previous}:({...input,userCorrected:undefined});
+  const templates = options.previous?.filter(i => isDishTemplateIngredient(i) && !i.userCorrected &&
+    (ingredientIdentity(i) === ingredientIdentity(input) || nameIdentity(i) === nameIdentity(input)));
+  const template = templates?.length === 1 ? templates[0] : undefined;
+  let item: Ingredient;
+  if (options.manual) {
+   item = isDishTemplateIngredient(input) && input.userCorrected === false ? {...input}
+    : {...input, userCorrected:true, portionSource:input.portionSource ?? 'reported'};
+  } else if (previous) {
+   retained.add(previous);
+   item = {...previous};
+  } else {
+   item = {...input, quickMealSourceId:template?.quickMealSourceId, userCorrected:template ? false : undefined};
+  }
   if(!options.manual&&!previous&&item.portionSource==='measured'){
    const evidence=item.portionEvidence,amount=ingredientAmount(item),numbers=evidence?.match(/\d+(?:\.\d+)?/g)?.map(Number)??[];
    const verified=!!evidence&&!!options.text?.includes(evidence)&&/称|秤|实测|weigh/i.test(evidence)&&numbers.includes(amount.low)&&numbers.includes(amount.high);
@@ -156,7 +172,7 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
   const imageTrace=!!label?.labelEvidence&&!!label.labelAttachmentSha256&&!!options.attachHashes?.includes(label.labelAttachmentSha256);
   // Image evidence traces the OCR to an actual attachment, without claiming OCR verification.
   const currentLabel=label?.source==='label'&&label.provenance==='current'&&(quotedText||imageTrace);
-  if(item.userCorrected&&(!!item.nutrition||item.foodId!==null)||currentLabel)return item;
+  if((item.userCorrected || options.manual && isDishTemplateIngredient(item)) && (!!item.nutrition||item.foodId!==null)||currentLabel)return item;
   const p=(!item.productId||orderPreset&&foodProductId(orderPreset)===item.productId?orderPreset:undefined)??matchFoodPreset(presets,item.name,item.productId);
   if(p){
    let nextItem=item;
@@ -192,6 +208,11 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
   if(item.nutrition?.provenance==='manual')item={...item,nutrition:{...item.nutrition,provenance:undefined}};
   return item;
  });
+ if (!options.manual) {
+  for (const item of corrections) {
+   if (item.quickMealSourceId && !retained.has(item)) prepared.push({ ...item });
+  }
+ }
  const whole=new Map(prepared.filter(i=>i.compositionGroup&&i.role==='whole_dish').map(i=>[i.compositionGroup!,i]));
  return prepared.map(i=>{
   const dish=i.compositionGroup?whole.get(i.compositionGroup):undefined;
