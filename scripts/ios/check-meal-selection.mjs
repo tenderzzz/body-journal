@@ -54,6 +54,9 @@ export async function checkMealSelection(names, foods, capture) {
   summary.click();
   setInput(await wait(() => document.querySelector('input[aria-label="' + names[11] + '份量"]')), '0.5');
   await wait(() => summary.textContent.includes('348 kcal'));
+  const milk = document.querySelector('input[aria-label="' + foods[0] + '份量实际用量"]');
+  setInput(milk, '550');
+  await wait(() => summary.textContent.includes('564 kcal'));
   document.querySelector('form button[type="submit"]').click();
   const saved = await wait(async () => {
     const {rows} = await bridge({method: 'rows'});
@@ -61,7 +64,8 @@ export async function checkMealSelection(names, foods, capture) {
   });
   const detail = saved.detail;
   if (detail.pending || detail.status !== 'ready' || detail.analysis.engine !== 'local' ||
-      detail.analysis.macros.kcal.low !== 348 || detail.analysis.ingredients.map(i => i.amount?.low ?? i.grams.low).join() !== '100,50,100,1') {
+      detail.analysis.macros.kcal.low !== 564 || detail.analysis.ingredients.map(i => i.amount?.low ?? i.grams.low).join() !== '100,50,550,1' ||
+      detail.analysis.ingredients[2].amount.unit !== 'ml' || !saved.text.includes('550 ml')) {
     throw Error('多选未以一条本地餐食正确保存');
   }
   (await wait(() => !document.querySelector('form') && document.querySelector('button.back'))).click();

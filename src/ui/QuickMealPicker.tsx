@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { ChevronDown, Search, X } from 'lucide-react';
 import { FoodCatalog } from '../../electron/core/nutrition';
-import { normalizeFoodName } from '../shared/food';
+import { FOOD_UNIT_NAMES, ingredientAmount, normalizeFoodName } from '../shared/food';
 import {
-  formatIngredientPortion, materializePicks, pickQuickMeal, QUICK_MEAL_RATIOS, scaleQuickIngredient,
+  formatIngredientPortion, materializePicks, pickQuickMeal, quickQuantityScale, QUICK_MEAL_RATIOS, scaleQuickIngredient,
   type QuickMealItemDraft, type QuickMealOption, type QuickMealPick,
 } from '../shared/quick-meals';
 import type { Food, Range } from '../shared/types';
@@ -34,7 +34,7 @@ export function useQuickMeal(enabled: boolean, load: () => Promise<MealLibrary>)
 
   const meal = useMemo(() => picks.length ? materializePicks(picks, mealScale, library.catalog) : null,
     [picks, mealScale, library.catalog]);
-  const issue = meal && (meal.ingredients.length > 40 ? '一餐最多保存 40 项食材，请移除部分食材。'
+  const issue = meal?.issue || meal && (meal.ingredients.length > 40 ? '一餐最多保存 40 项食材，请移除部分食材。'
     : !meal.macros ? '部分食材缺少营养数据，请核对所选餐食。' : '');
   function remove(id: string) {
     setPicks(previous => previous.filter(p => p.id !== id));
@@ -63,16 +63,36 @@ function amount(range: Range, precision = 0) {
   return low === high ? String(low) : low + '–' + high;
 }
 
-function PortionControl({ label, value, change, presets = false }: {
-  label: string; value: number; change: (v: number) => void; presets?: boolean;
+function PortionControl({ label, value, change, presets = false, item, parentScale = 1 }: {
+  label: string; value: number; change: (v: number, exact?: boolean) => void; presets?: boolean;
+  item?: QuickMealItemDraft; parentScale?: number;
 }) {
+  const valid = Number.isFinite(value) && value > 0;
+  const base = item && ingredientAmount(item.base);
+  const current = item && valid && Number.isFinite(parentScale)
+    ? ingredientAmount(scaleQuickIngredient(item.base, parentScale * value, item.exact)) : undefined;
+  const basis = item?.base.nutrition?.labelBasis;
+  const unit = base && FOOD_UNIT_NAMES[base.unit];
   return <div className="meal-portion">
-    <div className="meal-portion-title"><span>{label}</span><strong>{value}×</strong></div>
+    <label className="meal-portion-title"><span>{label}</span>
+      <span className="meal-number"><input aria-label={label + '倍数'} type="number" inputMode="decimal" min="0" step="any"
+        value={Number.isFinite(value) ? Number(value.toPrecision(12)) : ''}
+        onChange={e => change(e.currentTarget.valueAsNumber)} />倍</span>
+    </label>
+    {item && base && base.high > 0 && <label className="meal-portion-title">
+      <span>实际用量{basis && <small>标签每 {basis.quantity} {FOOD_UNIT_NAMES[basis.unit]}</small>}</span>
+      <span className="meal-number"><input aria-label={label + '实际用量'} type="number" inputMode="decimal" min="0" step="any"
+        disabled={!(parentScale > 0) || !Number.isFinite(parentScale)}
+        value={current && current.low === current.high && Number.isFinite(current.low) ? current.low : ''}
+        placeholder={current && current.low !== current.high ? amount(current, 2) : undefined}
+        onChange={e => change(quickQuantityScale(item.base, e.currentTarget.valueAsNumber, parentScale), true)} />{unit}</span>
+    </label>}
     {presets && <div className="meal-stops" role="group" aria-label={label + '快捷档'}>
       {QUICK_MEAL_RATIOS.map(v => <button type="button" key={v} aria-pressed={value === v} onClick={() => change(v)}>{v}×</button>)}
     </div>}
-    <input type="range" aria-label={label} aria-valuetext={value + ' 倍'} min={0.25} max={2} step={0.05}
-      value={value} onChange={e => change(Number(e.currentTarget.value))} />
+    <input type="range" aria-label={label} aria-valuetext={valid ? value + ' 倍' : '请填写份量'}
+      min={valid ? Math.min(0.25, value) : 0.25} max={Math.max(basis ? 10 : 6, valid ? Math.ceil(value) : 1)} step={0.05}
+      value={valid ? value : 1} onChange={e => change(Number(e.currentTarget.value))} />
   </div>;
 }
 
@@ -137,6 +157,7 @@ export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuick
       <div hidden={!expanded} id={detailsId} className="meal-adjustments">
         <PortionControl label="整餐份量" value={mealScale} change={picker.setMealScale} presets />
         {picks.map(pick => {
+          const single = pick.items.length === 1 ? pick.items[0] : undefined;
           function updateItem(key: string, patch: Partial<QuickMealItemDraft>) {
             const items = pick.items.map(item => item.key === key ? { ...item, ...patch } : item);
             if (items.every(item => !item.included)) remove(pick.id);
@@ -146,14 +167,17 @@ export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuick
             <div className="meal-picked-title"><strong>{pick.name}</strong>
               <button className="meal-icon" type="button" aria-label={'移除' + pick.name} onClick={() => remove(pick.id)}><X size={16} /></button>
             </div>
-            <PortionControl label={pick.name + '份量'} value={pick.scale} change={scale => picker.change({ ...pick, scale })} />
+            <PortionControl label={pick.name + '份量'} value={pick.scale} item={single} parentScale={mealScale * (single?.scale ?? 1)}
+              change={(scale, exact = false) => picker.change({ ...pick, scale, items: single ? [{ ...single, exact }] : pick.items })} />
             {pick.items.length > 1 && <details className="meal-items"><summary>单品微调 · {pick.items.filter(i => i.included).length} 项食材</summary>
               {pick.items.map(item => <div className="meal-item" key={item.key}>
                 <label><input type="checkbox" checked={item.included} onChange={e => updateItem(item.key, { included: e.currentTarget.checked })} />
                   <span>{item.base.name}</span>
-                  <small>{item.included ? formatIngredientPortion(scaleQuickIngredient(item.base, mealScale * pick.scale * item.scale)) : '未计入'}</small>
+                  <small>{item.included ? Number.isFinite(mealScale * pick.scale * item.scale)
+                    ? formatIngredientPortion(scaleQuickIngredient(item.base, mealScale * pick.scale * item.scale, item.exact)) : '待填写' : '未计入'}</small>
                 </label>
-                {item.included && <PortionControl label={item.base.name + '比例'} value={item.scale} change={scale => updateItem(item.key, { scale })} />}
+                {item.included && <PortionControl label={item.base.name + '比例'} value={item.scale} item={item} parentScale={mealScale * pick.scale}
+                  change={(scale, exact = false) => updateItem(item.key, { scale, exact })} />}
               </div>)}
             </details>}
           </div>;

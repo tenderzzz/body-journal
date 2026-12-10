@@ -61,9 +61,15 @@ export type QuickMealItemDraft = {
   scale: number;
   pickScale?: number;
   included: boolean;
+  exact?: boolean;
 };
 
-const roundQty = (n: number) => Math.min(10000, Math.max(0, Math.round(n * 100) / 100));
+const roundQty = (n: number) => Math.round(n * 100) / 100;
+
+export function quickQuantityScale(base: Ingredient, quantity: number, parentScale: number): number {
+  const { low, high } = ingredientAmount(base);
+  return quantity / (((low + high) / 2) * parentScale);
+}
 
 function scaleRange(r: Range, factor: number): Range {
   const low = roundQty(r.low * factor);
@@ -106,7 +112,7 @@ export function foodPresetToIngredient(preset: FoodPreset): Ingredient {
         ? roundQty(b.quantity * preset.densityGramsPerMl)
         : preset.servingGrams && preset.servingGrams > 0
           ? preset.servingGrams
-          : b.quantity;
+          : 0;
   const displayName = preset.brand ? `${preset.brand} ${preset.name}` : preset.name;
   const base: Ingredient = {
     name: displayName.slice(0, 150),
@@ -120,16 +126,26 @@ export function foodPresetToIngredient(preset: FoodPreset): Ingredient {
   return applyFoodPreset(base, preset);
 }
 
-export function scaleQuickIngredient(base: Ingredient, totalFactor: number): Ingredient {
+export function scaleQuickIngredient(base: Ingredient, totalFactor: number, exact = false): Ingredient {
   const f = Math.max(0, totalFactor);
   const clone = structuredClone(base);
-  const grams = scaleRange(clone.grams, f);
-  const amount = clone.amount
+  let grams = scaleRange(clone.grams, f);
+  let amount = clone.amount
     ? { ...scaleRange(clone.amount, f), unit: clone.amount.unit }
     : undefined;
+  if (exact) {
+    const original = ingredientAmount(base);
+    const n = roundQty((original.low + original.high) / 2 * f);
+    amount = { low: n, high: n, unit: original.unit };
+    if (amount.unit === 'g') grams = { low:n, high:n };
+    if (amount.unit === 'ml' && base.nutrition?.densityGramsPerMl) {
+      const mass = roundQty(n * base.nutrition.densityGramsPerMl);
+      grams = { low:mass, high:mass };
+    }
+  }
   const ratioNote =
     Math.abs(f - 1) >= 0.01 ? `（按常吃基准 ${Math.round(f * 100)}% 分量计入）` : '';
-  const templateEstimate = isDishTemplateIngredient(clone) && !ratioNote;
+  const templateEstimate = isDishTemplateIngredient(clone) && !exact && f === 1;
   return {
     ...clone,
     grams,
@@ -149,10 +165,8 @@ export function formatMultiplier(n: number): string {
 
 export function formatIngredientPortion(item: Ingredient): string {
   const amt = ingredientAmount(item);
-  const num =
-    Math.abs(amt.high - amt.low) < 0.05
-      ? String(Math.round(amt.low * 10) / 10)
-      : `${Math.round(amt.low * 10) / 10}–${Math.round(amt.high * 10) / 10}`;
+  const low = roundQty(amt.low), high = roundQty(amt.high);
+  const num = low === high ? String(low) : `${low}–${high}`;
   return `${num} ${FOOD_UNIT_NAMES[amt.unit]}`;
 }
 
@@ -222,12 +236,24 @@ export function materializeQuickMeal(params: {
   macros: Macro | null;
   generatedText: string;
   summary: string;
+  issue?: string;
 } {
   const { selectedNames, mealScale, items, customText, catalog } = params;
-  const activeItems = items.filter((item) => item.included && item.scale > 0);
+  const activeItems = items.filter(item => item.included);
+  const scales = [mealScale, ...activeItems.flatMap(item => [item.pickScale ?? 1, item.scale])];
+  if (scales.some(n => !Number.isFinite(n) || n <= 0)) {
+    return {ingredients:[], macros:null, generatedText:'', summary:'', issue:'请填写大于 0 的有效份量。'};
+  }
   const ingredients = activeItems.map((item) =>
-    scaleQuickIngredient(item.base, mealScale * (item.pickScale ?? 1) * item.scale),
+    scaleQuickIngredient(item.base, mealScale * (item.pickScale ?? 1) * item.scale, item.exact),
   );
+  for (const item of ingredients) {
+    const amount = ingredientAmount(item);
+    if (!Number.isFinite(amount.high) || !Number.isFinite(item.grams.high) || amount.high > 10000 || item.grams.high > 10000)
+      return { ingredients:[], macros:null, generatedText:'', summary:'', issue:`“${item.name}”的用量超出单项记录上限 10000，请核对数量和单位。` };
+    if (amount.high <= 0)
+      return { ingredients:[], macros:null, generatedText:'', summary:'', issue:`“${item.name}”的用量不足 0.01 ${FOOD_UNIT_NAMES[amount.unit]}，请核对或移除。` };
+  }
   const calc = ingredients.length ? catalog.calculate(ingredients) : { macros: null, unmatched: [] };
   const baseTitle = selectedNames.length
     ? selectedNames.join(' + ')
@@ -240,6 +266,9 @@ export function materializeQuickMeal(params: {
   for (const item of items) {
     if (!item.included) {
       tweaks.push(`不含${item.base.name}`);
+    } else if (item.exact) {
+      const applied = ingredients[activeItems.indexOf(item)];
+      tweaks.push(`${item.base.name} ${formatIngredientPortion(applied)}`);
     } else if (Math.abs(item.scale - 1) >= 0.01) {
       tweaks.push(`${item.base.name} ${formatMultiplier(item.scale)}`);
     }
@@ -249,7 +278,7 @@ export function materializeQuickMeal(params: {
     ? tweaks.length > 0
       ? `${baseTitle}（${tweaks.join('，')}）`
       : baseTitle
-    : activeItems.map((i) => `${i.base.name} ${formatIngredientPortion(scaleQuickIngredient(i.base, mealScale * (i.pickScale ?? 1) * i.scale))}`).join('，');
+    : ingredients.map(i => `${i.name} ${formatIngredientPortion(i)}`).join('，');
 
   const generatedText = customText.trim() ? customText : autoText;
   const summary = tweaks.length
@@ -277,7 +306,7 @@ export function pickQuickMeal(id: string, name: string, ingredients: Ingredient[
 }
 
 export function materializePicks(picks: QuickMealPick[], mealScale: number, catalog: FoodCatalog) {
-  const names = picks.map(p => p.scale === 1 ? p.name : p.name + ' × ' + p.scale);
+  const names = picks.map(p => p.scale === 1 || (p.items.length === 1 && p.items[0].exact) ? p.name : p.name + ' × ' + Number(p.scale.toFixed(4)));
   const items = picks.flatMap((pick, index) => {
     // Group IDs in recipes are local to their original record. Qualify them before combining meals.
     const groups = new Map<string, string>();

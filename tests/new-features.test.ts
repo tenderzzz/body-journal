@@ -15,6 +15,8 @@ import {
   materializeQuickMeal,
   materializePicks,
   pickQuickMeal,
+  foodPresetToIngredient,
+  quickQuantityScale,
 } from '../src/shared/quick-meals';
 import {
   parseSyncedFoodMemories,
@@ -27,6 +29,35 @@ import type { Food } from '../src/shared/types';
 
 const TINY_PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGqoAAAAASUVORK5CYII=';
+
+test('quick quantities use label units and compose with meal and item scales without clipping', () => {
+  const catalog = new FoodCatalog([]);
+  for (const [unit, quantity, eaten] of [['ml',100,550], ['g',30,7.5], ['serving',1,3.25]] as const) {
+    const base = foodPresetToIngredient({name:'测试食品',labelBasis:{unit,quantity},perServing:{kcal:60,protein:3,carbs:8,fat:2}});
+    const pick = pickQuickMeal('food:label',base.name,[base]);
+    pick.scale = 1.5;
+    pick.items[0].scale = quickQuantityScale(base, eaten, 2 * pick.scale);
+    pick.items[0].exact = true;
+    const meal = materializePicks([pick],2,catalog);
+    assert.deepEqual(meal.ingredients[0].amount,{low:eaten,high:eaten,unit});
+    assert.equal(meal.macros?.kcal.low,60 * eaten / quantity);
+    assert.ok(meal.generatedText.includes(String(eaten)));
+    if (unit !== 'g') assert.equal(meal.ingredients[0].grams.high,0);
+    pick.items[0].scale = 20000;
+    assert.equal(materializePicks([pick],2,catalog).macros,null);
+    assert.match(materializePicks([pick],2,catalog).issue ?? '',/10000/);
+  }
+  const base = {name:'米饭',foodId:101,grams:{low:100,high:200},assumption:'模板区间'};
+  const pick = pickQuickMeal('dish:test','米饭',[base]);
+  pick.items[0].scale = quickQuantityScale(base,150,1);
+  pick.items[0].exact = true;
+  const ing = materializePicks([pick],1,catalog).ingredients[0];
+  assert.deepEqual(ing.grams,{low:150,high:150});
+  assert.equal(ing.userCorrected,true);
+  assert.deepEqual(base.grams,{low:100,high:200});
+  pick.scale = NaN;
+  assert.ok(materializePicks([pick],1,catalog).issue);
+});
 
 const SAMPLE_FOODS: Food[] = [
   { id: 101, description: 'Chicken breast, cooked', zh: '鸡胸肉（熟）', kcal: 165, protein: 31, carbs: 0, fat: 3.6, source: 'USDA' },

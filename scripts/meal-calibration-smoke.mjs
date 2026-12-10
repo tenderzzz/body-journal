@@ -25,6 +25,16 @@ try {
   await expect(dialog.getByRole('checkbox', {name:dishes[11],exact:true})).toBeChecked();
   for (const name of foodNames) await dialog.getByRole('checkbox',{name,exact:true}).check();
   await expect(dialog.getByRole('button',{name:/已选/})).toContainText('448 kcal');
+  const summary = dialog.getByRole('button',{name:/已选/});
+  await summary.click();
+  const milk = dialog.getByRole('spinbutton',{name:foodNames[0]+'份量实际用量'});
+  const ratio = dialog.getByRole('spinbutton',{name:foodNames[0]+'份量倍数'});
+  await ratio.fill('12');
+  await expect(milk).toHaveValue('1200');
+  await expect(summary).toContainText('976 kcal');
+  await milk.fill('550');
+  await expect(ratio).toHaveValue('5.5');
+  await expect(summary).toContainText('664 kcal');
   await dialog.getByRole('button', {name:'保存这餐'}).click();
   await expect(dialog).toHaveCount(0);
   await page.getByRole('navigation').getByRole('button', {name:'能量',exact:true}).click();
