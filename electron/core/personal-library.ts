@@ -5,6 +5,7 @@ import type { HealthStore } from './store';
 import type { PersonalLibrary, LibraryRevision, HistoryResult } from '../../src/shared/personal-library';
 import {
   validateLibrary,
+  withoutPurgedHistory,
   exchangeHistory,
   publishLibrary,
   pullLibrary,
@@ -26,8 +27,9 @@ function revisions(store: HealthStore): LibraryRevision[] {
     }));
 }
 function libraryOf(store: HealthStore): PersonalLibrary {
-  const prior = revisions(store),
-    currentRecords = store.records(true),
+  const purged = store.purgedRecords();
+  const prior = revisions(store).filter(v => v.entity !== 'record' || !Object.hasOwn(purged, v.id)),
+    currentRecords = store.records(true).filter(r => !Object.hasOwn(purged, r.id)),
     photos = new Map<string, PersonalLibrary['photos'][number]>();
   const collectPhotos = (r: HealthRecord, required: boolean) => {
     for (const a of r.attachments) {
@@ -181,17 +183,20 @@ export class PersonalSync {
         /* Ignore unreadable or in-flight peer food manifests until next sync. */
       }
     }
+    const purged = store.purgedRecords();
     const history = store.getConfig<HistoryResult[]>('recordAnalysisHistory') ?? [];
-    await exchangeHistory(id, dir, files, history, async (item) => {
+    const retained = history.filter(item => !Object.hasOwn(purged, item.record) || !!store.deviceRecords.get(item.record));
+    if (retained.length !== history.length) store.setConfig('recordAnalysisHistory', retained);
+    await exchangeHistory(id, dir, files, retained, async (item) => {
       const rows = store.getConfig<HistoryResult[]>('recordAnalysisHistory') ?? [];
       if (!rows.some((r) => r.id === item.id)) store.setConfig('recordAnalysisHistory', [...rows, item]);
-    });
+    }, purged);
     if (store.getConfig('personalRestoreReader') && !store.getConfig('personalMigrationConfirmed')) {
       const prior = store.getConfig<string>('personalRestoreHash');
       const next = await pullLibrary(id.archive, dir, files, prior);
       if (next) {
         if ((await hashText(next.text)) !== next.manifest.hash) throw Error('完整档案摘要不一致。');
-        const data = validateLibrary(JSON.parse(next.text));
+        const data = withoutPurgedHistory(validateLibrary(JSON.parse(next.text)), new Set(Object.keys(purged)));
         for (const { record, photo } of data.photos) await dir.photo(record, photo, false);
         restoreLibrary(store, data);
         store.setConfig('personalRestoreHash', next.manifest.hash);
@@ -218,11 +223,12 @@ export class PersonalSync {
     if (this.stamp === change && files.includes('library-' + id.device)) return;
     let addedOperations = false;
     for (const r of store.records(true)) {
+      if (Object.hasOwn(purged, r.id)) continue;
       const replica = store.deviceRecords.get(r.id);
       if (replica && heads(replica).length > 1) continue;
       if (store.deviceRecords.userChange(r, true)) addedOperations = true;
     }
-    const data = validateLibrary(libraryOf(store));
+    const data = withoutPurgedHistory(validateLibrary(libraryOf(store)), new Set(Object.keys(purged)));
     // Original bytes are already content addressed. Track uploaded hashes per archive so adding one photo only uploads the new one.
     const uploadedConfig = store.getConfig<{ archive: string; hashes: string[] }>('personalUploadedPhotos');
     const uploaded = new Set<string>(uploadedConfig?.archive === id.archive ? uploadedConfig.hashes : []);

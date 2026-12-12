@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { analysisSchema, setSchema, timeSchema } from '../../electron/core/validation';
+import { analysisSchema, MAX_MEAL_INGREDIENTS, setSchema, storedAnalysisSchema, timeSchema } from '../../electron/core/validation';
 import type { HealthRecord } from './types';
 const amount = z
   .object({ low: z.number().nonnegative(), high: z.number().nonnegative() })
@@ -16,9 +16,10 @@ export const localAnalysisSchema = analysisSchema.extend({
   sets: z.array(savedSetSchema).max(150).optional(),
 });
 export const savedAnalysis = localAnalysisSchema.extend({
+  ingredients: storedAnalysisSchema.shape.ingredients,
   macros: z.object({ kcal: amount, carbs: amount, protein: amount, fat: amount }).nullable().optional(),
-  estimatedFoods: z.array(z.string().max(200)).max(40).optional(),
-  unmatched: z.array(z.string().max(200)).max(40).optional(),
+  estimatedFoods: z.array(z.string().max(200)).max(2 * MAX_MEAL_INGREDIENTS).optional(),
+  unmatched: z.array(z.string().max(200)).max(2 * MAX_MEAL_INGREDIENTS).optional(),
   at: timeSchema,
   engine: z.enum(['local', 'chatgpt', 'deepseek', 'gemini']),
   modelRun: modelRun.optional(),

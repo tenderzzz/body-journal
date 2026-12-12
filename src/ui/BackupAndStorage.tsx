@@ -291,6 +291,9 @@ export function StorageCleanupSection({ run }: { run: Run }) {
             回收站与未引用照片：{summary.trashRecordCount} 条已删除记录 · {summary.trashOrphanPhotoCount} 张废照片（预计可释放{' '}
             {formatStorageBytes(summary.trashReclaimableBytes)}）
           </span>
+          {summary.trashConflictCount > 0 && (
+            <span>另有 {summary.trashConflictCount} 条删除记录存在同步冲突，清空时会保留这些记录和照片。请先在同步详情中核对。</span>
+          )}
         </div>
       )}
       <div className="button-row wrap">

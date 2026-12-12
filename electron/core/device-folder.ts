@@ -309,11 +309,13 @@ export class MacDeviceSync {
         );
         if (purgeSync.changed) {
           this.store.setConfig('purgedRecords', purgeSync.merged);
-          if (purgeSync.newlyPurgedIds.length > 0) {
-            this.store.purgeDeletedRecords(purgeSync.newlyPurgedIds);
-          }
           files = await dir.list();
         }
+        // Retry cached purges too, including interrupted cleanup from older releases.
+        const pending = this.store.db.prepare(
+          "SELECT r.id FROM json_each((SELECT value FROM config WHERE key='purgedRecords')) p JOIN records r ON r.id=p.key",
+        ).all().map(row => String(row.id));
+        const removed = pending.length ? this.store.purgeDeletedRecords(pending).purgedIds.length : 0;
         this.report = await exchange(
           { archive, device },
           this.store.deviceRecords.forExchange(files),
@@ -321,6 +323,7 @@ export class MacDeviceSync {
           files,
           this.store.purgedRecords(),
         );
+        this.report.changed += removed;
         try {
           if (await this.personal.exchange({ archive, device }, dir, files)) {
             this.requestedWhileRunning = true;

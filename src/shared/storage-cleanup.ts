@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { deviceId, operationSchema, type Identity, type Operation, type Replica } from './device-sync';
+import { deviceId, heads, operationSchema, type Identity, type Operation, type Replica } from './device-sync';
 import type { ExchangeFolder } from './device-exchange';
+import { readHistoryFile } from './personal-library';
 import { memoryInputSchema } from '../../electron/core/validation';
 import type { Memory } from './types';
 
@@ -25,6 +26,21 @@ export const purgedManifestSchema = z.strictObject({
 
 export type PurgedRecordEntry = z.infer<typeof purgedEntrySchema>;
 export type PurgedRecordMap = Record<string, PurgedRecordEntry>;
+
+// Deletions sort first in heads(). That display choice does not resolve a concurrent edit.
+export function canEmptyTrash(deleted: boolean, replica: Replica | null) {
+  if (!deleted || !replica) return deleted;
+  const tips = heads(replica);
+  return tips.length === 1 && tips[0].record.deleted;
+}
+
+// A peer can empty its trash before its delete operation ever reaches this device.
+// Only the exact version covered by that purge is safe to discard automatically.
+export function coveredByPurge(replica: Replica | null, entry: PurgedRecordEntry | undefined) {
+  if (!replica || !entry?.ops?.length) return false;
+  const tips = heads(replica);
+  return tips.length === 1 && entry.ops.includes(tips[0].id);
+}
 
 export const foodsManifestSchema = z.strictObject({
   version: z.literal(1),
@@ -73,6 +89,7 @@ export type StorageSummary = {
   syncRedundantCount: number;
   syncRedundantBytes: number;
   trashRecordCount: number;
+  trashConflictCount: number;
   trashOrphanPhotoCount: number;
   trashReclaimableBytes: number;
 };
@@ -113,14 +130,16 @@ export function mergePurgedRecords(
   const newlyPurgedIds: string[] = [];
   let changed = false;
   for (const [id, entry] of Object.entries(incoming)) {
-    const prev = merged[id];
+    const prev = Object.hasOwn(merged, id) ? merged[id] : undefined;
     if (!prev) {
-      merged[id] = { at: entry.at, ...(entry.ops?.length ? { ops: [...new Set(entry.ops)].slice(0, 256) } : {}) };
+      merged[id] = { at: entry.at, ...(entry.ops?.length ? { ops: [...new Set(entry.ops)].slice(-256) } : {}) };
       newlyPurgedIds.push(id);
       changed = true;
       continue;
     }
-    const unionOps = [...new Set([...(prev.ops ?? []), ...(entry.ops ?? [])])].slice(0, 256);
+    const older = entry.at > prev.at ? prev : entry;
+    const newer = older === prev ? entry : prev;
+    const unionOps = [...new Set([...(newer.ops ?? []), ...(older.ops ?? [])])].slice(0, 256);
     const nextAt = entry.at > prev.at ? entry.at : prev.at;
     if (nextAt !== prev.at || unionOps.length !== (prev.ops?.length ?? 0)) {
       merged[id] = { at: nextAt, ...(unionOps.length ? { ops: unionOps } : {}) };
@@ -205,7 +224,6 @@ export async function planSyncRedundancy(params: {
   for (const r of replicas) {
     for (const op of r.ops) {
       knownOps.set(op.id, { op, replica: r });
-      if (Object.hasOwn(purged, op.record.id)) purgedOpIds.add(op.id);
     }
   }
 
@@ -217,7 +235,20 @@ export async function planSyncRedundancy(params: {
 
   const removableMap = new Map<string, SyncFolderEntry>();
 
-  // 1. Purged op-* files
+  // History travels independently of op-* files. Validate the archive and file ID before removal.
+  if (Object.keys(purged).length) {
+    for (const entry of entries) {
+      if (!entry.downloaded || !/^attempt-[a-f0-9-]{36}$/.test(entry.name)) continue;
+      try {
+        const item = await readHistoryFile(id.archive, folder, entry.name);
+        if (Object.hasOwn(purged, item.record)) removableMap.set(entry.name, entry);
+      } catch {
+        /* Unavailable, invalid or foreign files must be left untouched. */
+      }
+    }
+  }
+
+  // 1. Only remove explicitly covered operations. Other edits may still be offline.
   for (const entry of entries) {
     const m = opFileRe.exec(entry.name);
     if (!m) continue;
@@ -225,19 +256,6 @@ export async function planSyncRedundancy(params: {
     if (purgedOpIds.has(opId)) {
       removableMap.set(entry.name, entry);
       opIdsOnDisk.delete(opId);
-      continue;
-    }
-    if (!knownOps.has(opId) && entry.downloaded) {
-      try {
-        const parsed = operationSchema.parse(JSON.parse(await folder.read(entry.name)));
-        if (parsed.archive === id.archive && Object.hasOwn(purged, parsed.record.id)) {
-          purgedOpIds.add(opId);
-          removableMap.set(entry.name, entry);
-          opIdsOnDisk.delete(opId);
-        }
-      } catch {
-        /* Keep unread or invalid files untouched during routine cleanup. */
-      }
     }
   }
 
@@ -252,9 +270,7 @@ export async function planSyncRedundancy(params: {
     }
     const known = knownOps.get(opId);
     if (known) {
-      if (Object.hasOwn(purged, known.op.record.id)) {
-        removableMap.set(entry.name, entry);
-      } else if (known.op.device === id.device && known.replica.acknowledged.includes(opId)) {
+      if (known.op.device === id.device && known.replica.acknowledged.includes(opId)) {
         removableMap.set(entry.name, entry);
       }
     } else if (!opIdsOnDisk.has(opId)) {
@@ -361,9 +377,8 @@ export async function cleanOrphanSyncMedia(params: {
   let freedBytes = baseCleanup.freedBytes;
 
   // Never blind-sweep img-* if any op-* or library-* is still downloading from iCloud.
-  const remainingOps = entries.filter(
-    (e) => opFileRe.test(e.name) && !Object.values(purged).some((p) => p.ops?.includes(e.name.slice(3))),
-  );
+  const purgedOps = new Set(Object.values(purged).flatMap((p) => p.ops ?? []));
+  const remainingOps = entries.filter((e) => opFileRe.test(e.name) && !purgedOps.has(e.name.slice(3)));
   const libraryEntries = entries.filter((e) => libraryFileRe.test(e.name));
   if (remainingOps.some((e) => !e.downloaded) || libraryEntries.some((e) => !e.downloaded)) {
     return { removedFiles, freedBytes };
@@ -388,9 +403,7 @@ export async function cleanOrphanSyncMedia(params: {
   for (const r of replicas) {
     for (const op of r.ops) {
       replicaOpIds.add(op.id);
-      if (!Object.hasOwn(purged, op.record.id)) {
-        for (const p of op.record.photos) keep.add(p.hash);
-      }
+      for (const p of op.record.photos) keep.add(p.hash);
     }
   }
 
@@ -399,9 +412,7 @@ export async function cleanOrphanSyncMedia(params: {
     if (!m || replicaOpIds.has(m[1])) continue;
     try {
       const op = operationSchema.parse(JSON.parse(await folder.read(entry.name)));
-      if (!Object.hasOwn(purged, op.record.id)) {
-        for (const p of op.record.photos) keep.add(p.hash);
-      }
+      for (const p of op.record.photos) keep.add(p.hash);
     } catch {
       return { removedFiles, freedBytes };
     }

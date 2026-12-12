@@ -52,8 +52,7 @@ export async function exchange(
       const op = operationSchema.parse(input);
       if (op.id !== match[1] || op.archive !== id.archive) throw Error('共享变更与文件编号或档案不一致。');
       if (purged && Object.hasOwn(purged, op.record.id)) {
-        purgedOps.add(op.id);
-        await folder.remove?.(file).catch(() => {});
+        // Unknown versions can be offline edits. Do not revive or erase them.
         continue;
       }
       pending.push(op);
@@ -85,6 +84,11 @@ export async function exchange(
   }
   replicas = await store.replicas();
   for (const r of replicas) {
+    const record = r.ops[0]?.record;
+    if (record && purged && Object.hasOwn(purged, record.id)) {
+      issue(`记录 ${record.occurredAt.slice(0, 10)} · ${record.id.slice(-8)} 已在另一端清空。本机有未确认的版本，已保留并暂停同步此条。请把需要的内容另存为新记录，再删除原记录并清空回收站。`);
+      continue;
+    }
     for (const op of r.ops) {
       const own = op.device === id.device;
       if (own ? r.written.includes(op.id) : r.receipts.includes(op.id)) continue;

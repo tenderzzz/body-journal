@@ -1,7 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
-import { openSync, closeSync, readSync, writeSync, fsyncSync, mkdirSync, existsSync, statSync, lstatSync, realpathSync, renameSync, rmSync, readFileSync, writeFileSync, copyFileSync, statfsSync, chmodSync } from 'node:fs';
+import { openSync, closeSync, readSync, writeSync, fsyncSync, mkdirSync, mkdtempSync, existsSync, statSync, lstatSync, realpathSync, renameSync, rmSync, readFileSync, writeFileSync, copyFileSync, statfsSync, chmodSync } from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 
 // Only these schemas can be materialized from an archive. Archive SQL is never executed.
 export const VAULT_TABLES:Record<string,string> = {
@@ -80,9 +81,11 @@ export function isEncryptedArchive(file:string){
 function encryptArchiveFile(plainFile:string,destTmp:string,password:string){
   const salt=randomBytes(16),noncePrefix=randomBytes(8),key=deriveArchiveKey(password,salt);
   const totalSize=statSync(plainFile).size;
-  const inFd=openSync(plainFile,'r'),outFd=openSync(destTmp,'wx',0o600);
-  const readBuf=Buffer.alloc(CHUNK_SIZE),frameHead=Buffer.alloc(5);
+  let inFd:number|undefined,outFd:number|undefined;
   try{
+    inFd=openSync(plainFile,'r');
+    outFd=openSync(destTmp,'wx',0o600);
+    const frameHead=Buffer.alloc(5);
     writeAll(outFd,Buffer.concat([ENC_MAGIC,salt,noncePrefix]));
     let processed=0,seq=0;
     do{
@@ -103,7 +106,8 @@ function encryptArchiveFile(plainFile:string,destTmp:string,password:string){
     fsyncSync(outFd);
   }finally{
     key.fill(0);
-    closeSync(inFd);closeSync(outFd);
+    if(inFd!==undefined)closeSync(inFd);
+    if(outFd!==undefined)closeSync(outFd);
   }
 }
 function decryptArchiveStream(encFile:string,password:string,onChunk?:(plain:Buffer)=>void){
@@ -154,15 +158,30 @@ export function isArchive(file:string){
   return header.toString()==='SQLite format 3\0';
 }
 
-/** Bounded memory: at most one row and one 1 MiB file chunk at a time. */
-export function writeArchive(db:DatabaseSync,root:string,destination:string,password?:string){
-  mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
-  const tmp=destination+'.'+randomUUID()+'.tmp';
-  const encTmp=password?.trim()?destination+'.'+randomUUID()+'.enc.tmp':undefined;
-  const archive=new DatabaseSync(tmp);chmodSync(tmp,0o600);
-  const manifest=createHash('sha256');
-  let inReadTransaction=false;
+// Keep plaintext and its SQLite sidecars out of user-selected cloud/export directories.
+function withPrivateArchive<T>(work:(file:string)=>T):T{
+  const dir=mkdtempSync(path.join(tmpdir(),'bodyjournal-private-'));
   try{
+    chmodSync(dir,0o700);
+    return work(path.join(dir,'archive.sqlite'));
+  }finally{rmSync(dir,{recursive:true,force:true});}
+}
+
+/** Bounded memory: at most one row and one 1 MiB file chunk at a time. */
+export function writeArchive(db:DatabaseSync,root:string,destination:string,password?:string,checkRecord?:(doc:string)=>void){
+  mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
+  if(password?.trim()){
+    return withPrivateArchive(tmp=>writeStagedArchive(db,root,destination,tmp,password,checkRecord));
+  }
+  writeStagedArchive(db,root,destination,destination+'.'+randomUUID()+'.tmp',undefined,checkRecord);
+}
+function writeStagedArchive(db:DatabaseSync,root:string,destination:string,tmp:string,password?:string,checkRecord?:(doc:string)=>void){
+  const encTmp=password?destination+'.'+randomUUID()+'.enc.tmp':undefined;
+  const manifest=createHash('sha256');
+  let archive:DatabaseSync|undefined,inReadTransaction=false;
+  closeSync(openSync(tmp,'wx',0o600));
+  try{
+    archive=new DatabaseSync(tmp);
     archive.exec(`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
       CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE rows(seq INTEGER PRIMARY KEY,table_name TEXT NOT NULL,json TEXT NOT NULL,sha256 TEXT NOT NULL);
@@ -173,14 +192,18 @@ export function writeArchive(db:DatabaseSync,root:string,destination:string,pass
     meta.run('databaseVersion',String(db.prepare('PRAGMA user_version').get()!.user_version));
     meta.run('createdAt',new Date().toISOString());
     if(!db.isTransaction){db.exec('BEGIN');inReadTransaction=true;}
-    let estimated=statSync(path.join(root,'health.sqlite')).size*(encTmp?3:2);
-    for(const entry of vaultFiles(db,root))estimated+=statSync(safeFile(root,entry.relative)).size*(encTmp?2.2:1.1);
-    ensureSpace(path.dirname(destination),estimated);
+    const outDir=path.dirname(destination),workDir=path.dirname(tmp);
+    let estimated=statSync(path.join(root,'health.sqlite')).size*2;
+    for(const entry of vaultFiles(db,root))estimated+=statSync(safeFile(root,entry.relative)).size*1.1;
+    const sameDisk=statSync(outDir).dev===statSync(workDir).dev;
+    ensureSpace(outDir,encTmp&&sameDisk?estimated*2:estimated);
+    if(!sameDisk)ensureSpace(workDir,estimated);
     archive.exec('BEGIN');
     const insert=archive.prepare('INSERT INTO rows(table_name,json,sha256) VALUES(?,?,?)');
     for(const table of Object.keys(VAULT_TABLES)){
       if(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table))continue;
       for(const row of db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).iterate()){
+        if(table==='records'||(table==='revisions'&&row.entity==='record'))checkRecord?.(String(row.doc));
         const json=JSON.stringify(row),digest=hash(json);
         insert.run(table,json,digest);manifest.update(JSON.stringify([table,digest]));
       }
@@ -216,7 +239,7 @@ export function writeArchive(db:DatabaseSync,root:string,destination:string,pass
       const fd=openSync(tmp,'r');try{fsyncSync(fd);}finally{closeSync(fd);}
       renameSync(tmp,destination);syncDirectory(path.dirname(destination));
     }
-  }catch(e){try{archive.close();}catch{}rmSync(tmp,{force:true});if(encTmp)rmSync(encTmp,{force:true});throw e;}
+  }catch(e){try{archive?.close();}catch{}rmSync(tmp,{force:true});if(encTmp)rmSync(encTmp,{force:true});throw e;}
   finally{if(inReadTransaction)db.exec('COMMIT');}
 }
 
@@ -254,12 +277,12 @@ function visitArchive(file:string,onRow?:(table:string,row:Record<string,any>)=>
 }
 export function verifyArchive(file:string,password?:string){
   if(isEncryptedArchive(file)){
-    const decTmp=file+'.verify-'+randomUUID()+'.tmp';
-    try{
+    return withPrivateArchive(decTmp=>{
+      ensureSpace(path.dirname(decTmp),statSync(file).size);
       const outFd=openSync(decTmp,'wx',0o600);
       try{decryptArchiveStream(file,password??'',plain=>writeAll(outFd,plain));fsyncSync(outFd);}finally{closeSync(outFd);}
       return visitArchive(decTmp);
-    }finally{rmSync(decTmp,{force:true});}
+    });
   }
   return visitArchive(file);
 }

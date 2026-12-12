@@ -2,6 +2,7 @@ import {
   exchangeHistory,
   pullLibrary,
   validateLibrary,
+  withoutPurgedHistory,
   type HistoryResult,
   type PersonalLibrary,
 } from '../shared/personal-library';
@@ -24,6 +25,8 @@ import {
 } from '../shared/device-sync';
 import { exchange, type ReplicaStore, type ExchangeFolder } from '../shared/device-exchange';
 import {
+  canEmptyTrash,
+  coveredByPurge,
   cleanOrphanSyncMedia,
   executeSyncRedundancyCleanup,
   mergePurgedRecords,
@@ -228,6 +231,7 @@ export class PhoneJournalModel implements ReplicaStore {
   }
   keepAttempt(value: HistoryResult) {
     return this.locked(async () => {
+      if (Object.hasOwn(await this.purgedRecords(), value.record)) return;
       const rows = await this.attempts();
       if (!rows.some((r) => r.id === value.id)) await this.setPersonal('attempts', [...rows, value]);
     });
@@ -283,6 +287,7 @@ export class PhoneJournalModel implements ReplicaStore {
       at: new Date().toISOString(),
     });
     const downloaded = await pullLibrary(id.archive, folder, files, oldHash ?? undefined);
+    const purged = await this.purgedRecords();
     let library = await this.library();
     if (downloaded) {
       let hex = '';
@@ -293,13 +298,13 @@ export class PhoneJournalModel implements ReplicaStore {
         hex = (await this.call<{ hex: string }>('modelDigest', { text: downloaded.text })).hex;
       }
       if (hex !== downloaded.manifest.hash) throw Error('完整档案校验失败，已保留上次副本。');
-      library = validateLibrary(JSON.parse(downloaded.text));
+      library = withoutPurgedHistory(validateLibrary(JSON.parse(downloaded.text)), new Set(Object.keys(purged)));
       await this.call('personalBackup');
       await this.setPersonal('library', library);
       await this.setPersonal('libraryHash', downloaded.manifest.hash);
       this.cachedLibrary = library;
     }
-    await exchangeHistory(id, folder, files, await this.attempts(), (v) => this.keepAttempt(v));
+    await exchangeHistory(id, folder, files, await this.attempts(), (v) => this.keepAttempt(v), purged);
     const localFoods = await this.personalFoods();
     if (localFoods.length > 0) {
       await folder.write(
@@ -322,6 +327,7 @@ export class PhoneJournalModel implements ReplicaStore {
     if (!library) return;
     if (consent) {
       for (const row of await this.rows()) {
+        if (Object.hasOwn(purged, row.record.id)) continue;
         const selected = row.replica ? heads(row.replica) : [];
         if (selected.length !== 1 || !row.record.detail) continue;
         const shared = selected[0].record.photos;
@@ -335,7 +341,6 @@ export class PhoneJournalModel implements ReplicaStore {
         }
       }
     }
-    const purged = await this.purgedRecords();
     const key = downloaded?.manifest.hash ?? oldHash;
     const progress = await this.getPersonal<{ hash: string; next: number }>('migrationCursor');
     let index = progress?.hash === key ? (progress?.next ?? 0) : 0;
@@ -532,13 +537,8 @@ export class PhoneJournalModel implements ReplicaStore {
             files,
             await this.purgedRecords(),
           );
-          if (purgeSync.changed) {
-            await this.setPersonal('purgedRecords', purgeSync.merged);
-            if (purgeSync.newlyPurgedIds.length > 0) {
-              await this.applyLocalPurge(purgeSync.newlyPurgedIds);
-            }
-            files = await folder.list();
-          }
+          const removed = await this.applyLocalPurge(purgeSync.merged);
+          if (purgeSync.changed) files = await folder.list();
           await this.setPersonal('lastSync', {
             phase: '接收记录及统计',
             files: files.length,
@@ -562,6 +562,7 @@ export class PhoneJournalModel implements ReplicaStore {
             files,
             await this.purgedRecords(),
           );
+          this.report.changed += removed;
           if (viewError) this.report.issues.push(viewError);
           try {
             await this.personalSync({ archive: id.archive, device: id.device }, folder, files);
@@ -608,24 +609,58 @@ export class PhoneJournalModel implements ReplicaStore {
       },
     };
   }
-  private async applyLocalPurge(onlyIds: string[]) {
+  private async removePurgedRows(ids: string[], discarded: Set<string>) {
+    if (ids.length) await this.call('deleteRows', { ids });
+    const library = await this.library();
+    if (library) {
+      const retained = withoutPurgedHistory(library, discarded);
+      if (library !== retained) {
+        // Filtering photos shifts the indices used to resume downloads.
+        if (library.photos.length !== retained.photos.length) await this.setPersonal('migrationCursor', null);
+        await this.setPersonal('library', retained);
+        this.cachedLibrary = retained;
+      }
+    }
+    const queue = await this.analysisQueue();
+    if (queue.some((j) => discarded.has(j.id))) {
+      await this.saveAnalysisQueue(queue.filter((j) => !discarded.has(j.id)));
+    }
+    const attempts = await this.attempts();
+    if (attempts.some((a) => discarded.has(a.record))) {
+      await this.setPersonal('attempts', attempts.filter((a) => !discarded.has(a.record)));
+    }
+  }
+  private photoHashes(row: Row) {
+    // The displayed version can be a deletion while a different branch owns photos.
+    return [...row.record.photos, ...(row.replica?.ops.flatMap(op => op.record.photos) ?? [])].map(p => p.hash);
+  }
+  private async applyLocalPurge(incoming: PurgedRecordMap) {
+    if (!Object.keys(incoming).length) return 0;
     return this.locked(async () => {
+      const { merged, changed } = mergePurgedRecords(await this.purgedRecords(), incoming);
+      if (changed) await this.setPersonal('purgedRecords', merged);
       const rows = await this.rows();
-      const targetIds = onlyIds.filter((id) => {
-        const found = rows.find((r) => r.record.id === id);
-        return !found || found.record.deleted;
-      });
-      if (!targetIds.length) return;
-      const purgeSet = new Set(targetIds);
-      await this.call('deleteRows', { ids: targetIds });
-      const queue = await this.analysisQueue();
-      if (queue.some((j) => purgeSet.has(j.id))) {
-        await this.saveAnalysisQueue(queue.filter((j) => !purgeSet.has(j.id)));
+      const targets = rows.filter(r => coveredByPurge(r.replica, merged[r.record.id]));
+      const ids = targets.map(r => r.record.id);
+      const deleted = new Set(ids);
+      const discarded = new Set(Object.keys(merged));
+      const retained = rows.filter(r => !deleted.has(r.record.id));
+      for (const r of retained) discarded.delete(r.record.id);
+      // Reconcile cached manifests on every sync, including an interrupted delete.
+      await this.removePurgedRows(ids, discarded);
+      if (ids.length) {
+        const unused = new Set(targets.flatMap(r => this.photoHashes(r)));
+        for (const r of retained) for (const hash of this.photoHashes(r)) unused.delete(hash);
+        for (const p of (await this.library())?.photos ?? []) {
+          if (!discarded.has(p.record)) unused.delete(p.photo.hash);
+        }
+        if (unused.size) {
+          const info = await this.call<{ photos: { name: string; hash: string }[] }>('storageInfo');
+          const names = info.photos.filter(f => unused.has(f.hash)).map(f => f.name);
+          if (names.length) await this.call('removePhotos', { names });
+        }
       }
-      const attempts = await this.attempts();
-      if (attempts.some((a) => purgeSet.has(a.record))) {
-        await this.setPersonal('attempts', attempts.filter((a) => !purgeSet.has(a.record)));
-      }
+      return ids.length;
     });
   }
   private async computePhonePhotoUsage() {
@@ -635,15 +670,13 @@ export class PhoneJournalModel implements ReplicaStore {
       this.library(),
       this.purgedRecords(),
     ]);
-    const deletedIds = new Set(rows.filter((r) => r.record.deleted).map((r) => r.record.id));
-    const keepIfTrashPurged = new Set<string>();
-    for (const r of rows) {
-      if (!r.record.deleted) {
-        for (const p of r.record.photos) keepIfTrashPurged.add(p.hash);
-      }
-    }
+    const trashRows = rows.filter(r => canEmptyTrash(r.record.deleted, r.replica));
+    const deletedIds = new Set(trashRows.map(r => r.record.id));
+    const retained = rows.filter(r => !deletedIds.has(r.record.id));
+    const retainedIds = new Set(retained.map(r => r.record.id));
+    const keepIfTrashPurged = new Set(retained.flatMap(r => this.photoHashes(r)));
     for (const p of lib?.photos ?? []) {
-      if (!Object.hasOwn(purged, p.record) && !deletedIds.has(p.record)) {
+      if (retainedIds.has(p.record) || (!Object.hasOwn(purged, p.record) && !deletedIds.has(p.record))) {
         keepIfTrashPurged.add(p.photo.hash);
       }
     }
@@ -652,7 +685,8 @@ export class PhoneJournalModel implements ReplicaStore {
       dbBytes: info.dbBytes,
       photoCount: info.photos.length,
       photoBytes: info.photos.reduce((s, f) => s + f.bytes, 0),
-      trashRows: rows.filter((r) => r.record.deleted),
+      trashRows,
+      trashConflictCount: retained.filter(r => r.record.deleted).length,
       orphanFiles,
       reclaimableBytes: orphanFiles.reduce((s, f) => s + f.bytes, 0),
     };
@@ -695,6 +729,7 @@ export class PhoneJournalModel implements ReplicaStore {
       syncRedundantCount,
       syncRedundantBytes,
       trashRecordCount: usage.trashRows.length,
+      trashConflictCount: usage.trashConflictCount,
       trashOrphanPhotoCount: usage.orphanFiles.length,
       trashReclaimableBytes: usage.reclaimableBytes,
     };
@@ -731,22 +766,13 @@ export class PhoneJournalModel implements ReplicaStore {
       const ids: string[] = [];
       for (const r of usage.trashRows) {
         ids.push(r.record.id);
-        const ops = r.replica?.ops.map((o) => o.id) ?? [];
+        const ops = r.replica?.ops.slice(-256).map((o) => o.id) ?? [];
         incoming[r.record.id] = { at: nowAt, ...(ops.length ? { ops } : {}) };
       }
       if (ids.length > 0) {
         const { merged } = mergePurgedRecords(await this.purgedRecords(), incoming);
         await this.setPersonal('purgedRecords', merged);
-        await this.call('deleteRows', { ids });
-        const purgeSet = new Set(ids);
-        const queue = await this.analysisQueue();
-        if (queue.some((j) => purgeSet.has(j.id))) {
-          await this.saveAnalysisQueue(queue.filter((j) => !purgeSet.has(j.id)));
-        }
-        const attempts = await this.attempts();
-        if (attempts.some((a) => purgeSet.has(a.record))) {
-          await this.setPersonal('attempts', attempts.filter((a) => !purgeSet.has(a.record)));
-        }
+        await this.removePurgedRows(ids, new Set(ids));
       }
       let freedPhotoBytes = 0;
       if (usage.orphanFiles.length > 0) {

@@ -11,6 +11,7 @@ import { energyBackupSchema } from '../../electron/core/energy-validation';
 import { dishDefinitionsSchema } from '../../electron/core/dish-validation';
 import { savedAnalysis } from './record-detail';
 import type { ExchangeFolder } from './device-exchange';
+import type { PurgedRecordMap } from './storage-cleanup';
 import type {
   CoachProfile,
   CommonDish,
@@ -107,6 +108,37 @@ export function validateLibrary(value: unknown): PersonalLibrary {
   for (const m of data.memories) memoryInputSchema.parse(m);
   for (const r of data.revisions) if (r.id !== r.doc.id) throw Error('历史修订编号不一致。');
   return data as unknown as PersonalLibrary;
+}
+// A previously published library can outlive a purge manifest. A fresh reader
+// must not restore its old revisions, original photos or invalid source links.
+export function withoutPurgedHistory(data: PersonalLibrary, discarded: ReadonlySet<string>): PersonalLibrary {
+  if (!discarded.size) return data;
+  let changed = false;
+  const removed = (id: string) => {
+    if (!discarded.has(id)) return false;
+    changed = true;
+    return true;
+  };
+  const revisions = data.revisions.filter(v => v.entity !== 'record' || !removed(v.id));
+  const photos = data.photos.filter(p => !removed(p.record));
+  const memories = data.memories.flatMap(m => {
+    const sourceIds = m.sourceIds.filter(id => !removed(id));
+    if (m.autoManaged && m.kind === 'habit' && m.sourceIds.length && !sourceIds.length) return [];
+    const sourceRevisions = m.sourceRevisions?.filter(r => !removed(r.id));
+    const evidence = m.evidence?.map(e => e.recordId && removed(e.recordId)
+      ? { ...e, recordId: undefined, recordRevision: undefined } : e);
+    return [{ ...m, sourceIds, sourceRevisions, evidence }];
+  });
+  const messages = data.messages.map(m => ({ ...m, sources: m.sources.filter(s => !removed(s.id)) }));
+  const definitions = data.definitions.flatMap(d => {
+    const recordIds = d.recordIds.filter(id => !removed(id));
+    if (d.recordIds.length && !recordIds.length) return [];
+    const recordKeys = d.recordKeys && Object.fromEntries(Object.entries(d.recordKeys).filter(([id]) => !removed(id)));
+    return [{ ...d, recordIds, recordKeys }];
+  });
+  const dishes = data.dishes.filter(d => !removed(d.latestRecordId))
+    .map(d => ({ ...d, recordIds: d.recordIds?.filter(id => !removed(id)) }));
+  return changed ? { ...data, revisions, photos, memories, messages, definitions, dishes } : data;
 }
 const manifestSchema = z.strictObject({
   version: z.literal(1),
@@ -242,22 +274,29 @@ export async function pullLibrary(
   const text = parts.join('');
   return { manifest: latest, text };
 }
+export async function readHistoryFile(archive: string, folder: ExchangeFolder, file: string) {
+  const raw = JSON.parse(await folder.read(file));
+  const item = historyResult.parse(raw.item);
+  if (raw.archive !== archive || file !== 'attempt-' + item.id) throw Error('历史分析编号不一致。');
+  return item;
+}
 export async function exchangeHistory(
   id: Identity,
   folder: ExchangeFolder,
   files: string[],
   local: HistoryResult[],
   accept: (item: HistoryResult) => Promise<void>,
+  purged: PurgedRecordMap = {},
 ) {
-  const known = new Set(local.map((v) => v.id)),
+  const retained = local.filter((item) => !Object.hasOwn(purged, item.record));
+  const known = new Set(retained.map((v) => v.id)),
     remote = new Set(files);
-  for (const item of local)
+  for (const item of retained)
     if (!remote.has('attempt-' + item.id))
       await folder.write('attempt-' + item.id, JSON.stringify({ archive: id.archive, item }));
   for (const file of files.filter((f) => /^attempt-[a-f0-9-]{36}$/.test(f) && !known.has(f.slice(8)))) {
-    const raw = JSON.parse(await folder.read(file)),
-      item = historyResult.parse(raw.item);
-    if (raw.archive !== id.archive || file !== 'attempt-' + item.id) throw Error('历史分析编号不一致。');
-    await accept(item);
+    const item = await readHistoryFile(id.archive, folder, file);
+    if (Object.hasOwn(purged, item.record)) await folder.remove?.(file);
+    else await accept(item);
   }
 }

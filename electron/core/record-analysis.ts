@@ -2,7 +2,7 @@ import type { Analysis, HealthRecord, ModelRun, FoodPreset, ExerciseRules, Macro
 import { normalizeAnalysis, type ExerciseAlias } from '../../src/shared/exercises';
 import { prepareMealIngredients, ingredientIdentity, ingredientScale, ingredientAmount, isWaterBasedDrink, defaultDrinkServingMl } from '../../src/shared/food';
 import { mealLabel, mealSlot } from '../../src/shared/meals';
-import { analysisSchema } from './validation';
+import { analysisSchema, MAX_MEAL_INGREDIENTS } from './validation';
 import { localAnalysisSchema } from '../../src/shared/record-detail';
 import { normalizeModelOutput } from '../ai/model-output';
 import { parseTraining } from './parser';
@@ -175,6 +175,9 @@ export function finishRecordAnalysis(
         },
       ).filter((i) => !exclusions.has(ingredientIdentity(i))),
     };
+    if (a.ingredients && a.ingredients.length > MAX_MEAL_INGREDIENTS) {
+      throw Error(`合并已确认的分量后共有 ${a.ingredients.length} 项食材，超过每餐 ${MAX_MEAL_INGREDIENTS} 项的上限。原记录已保留，请合并重复食材或分开记录。`);
+    }
     if (engine !== 'local' && a.ingredients) {
       const allMlInText = [...old.text.matchAll(/(\d+(?:\.\d+)?)\s*(?:ml|毫升)/gi)];
       const drinkCount = a.ingredients.filter((x) =>
@@ -377,6 +380,8 @@ export function finishRecordAnalysis(
     context.exerciseAliases(),
     context.exerciseRules(),
   );
+  // Copying, merging and local normalization can change already validated model fields.
+  localAnalysisSchema.parse(analysis);
   const status: HealthRecord['status'] = mealClarification
     ? 'needs_info'
     : old.kind === 'meal' && (!a.ingredients?.length || ('unmatched' in calc && calc.unmatched?.length))

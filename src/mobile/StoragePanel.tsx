@@ -103,6 +103,9 @@ export function StoragePanel({
               回收站与废图：{summary.trashRecordCount} 条已删除记录 · {summary.trashOrphanPhotoCount}{' '}
               张未引用照片（可释放约 {formatStorageBytes(summary.trashReclaimableBytes)}）
             </p>
+            {summary.trashConflictCount > 0 && (
+              <p>另有 {summary.trashConflictCount} 条删除记录存在同步冲突，清空时会保留这些记录和照片。请先在同步详情中核对。</p>
+            )}
           </div>
         ) : (
           <p className="muted">正在统计空间占用…</p>
