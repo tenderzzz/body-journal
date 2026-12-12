@@ -152,6 +152,10 @@ export function finishRecordAnalysis(
       },
     };
   }
+  // Validate the reply before preserved portions can turn an empty result into a partial meal.
+  if (old.kind === 'meal' && engine !== 'local' && !mealClarification && !a.ingredients?.length) {
+    throw Error('模型未返回可计算的食材。已保留原记录和上次分析，请重试或手动核对。');
+  }
   // 常用食物（蛋白粉等）的标签营养由本地强制覆盖，避免模型每次重新估计。
   if (a.ingredients) {
     const exclusions = new Set(old.analysis?.excludedIngredientIdentities ?? []);

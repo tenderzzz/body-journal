@@ -35,3 +35,31 @@ test('persistent TLS, ambiguous delivery and certificate errors are actionable a
     assert.equal(requests.length, count);
   }
 });
+
+test('Gemini fallback records the successful Flash model for 404 and zero quota', async () => {
+  for (const status of [404, 429]) {
+    const calls: unknown[] = [];
+    const initial = 'gemini-unavailable';
+    const active = 'gemini-flash-lite-latest';
+    const models = new MobileModels({ async call<T>(method: string, args: Record<string, unknown> = {}) {
+      if (method === 'modelRead') return { value: 'fixture' } as T;
+      if (args.route === 'geminiModels') return { status: 200, body: JSON.stringify({
+        models: [{ name: 'models/' + active, supportedGenerationMethods: ['generateContent'] }],
+      }) } as T;
+      calls.push(args.model);
+      if (args.model === initial) return { status, body: status === 429 ? 'limit: 0' : 'not found' } as T;
+      const chunk = { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] };
+      return { status: 200, body: 'data: ' + JSON.stringify(chunk) + '\n\n' } as T;
+    } });
+    const settings: ReturnType<MobileModels['settings']> = {
+      provider: 'gemini', model: '', geminiModel: initial, models: [], geminiModels: [], usage: {}, tests: {},
+    };
+    models.settings = () => settings;
+    models.configure = (patch) => { Object.assign(settings, patch); };
+    const result = await models.infer('合成测试', '检查', []);
+    assert.deepEqual(calls, [initial, active]);
+    assert.equal(result.model, active);
+    assert.equal(settings.geminiModel, active);
+    assert.equal(settings.usage.gemini?.calls, 1);
+  }
+});

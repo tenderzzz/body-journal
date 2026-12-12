@@ -145,28 +145,13 @@ function restoreLibrary(store: HealthStore, data: PersonalLibrary) {
   });
 }
 export class PersonalSync {
-  private stamp = '';
+  private published?: { db: HealthStore['db']; device: string; revision: string };
   constructor(private store: HealthStore) {}
-  private libraryStamp(store: HealthStore): string {
-    const revSeq = store.db.prepare('SELECT coalesce(max(seq),0) AS s, count(*) AS c FROM revisions').get()!;
-    const recCnt = store.db.prepare('SELECT count(*) AS c FROM records').get()!;
-    const memCnt = store.db.prepare('SELECT count(*) AS c FROM memories').get()!;
-    const msgCnt = store.db.prepare('SELECT count(*) AS c FROM messages').get()!;
-    const cfgHash = createHash('sha256')
-      .update(
-        JSON.stringify([
-          store.getSettings().timezone,
-          store.getSettings().goals,
-          store.getConfig('dishDefinitions'),
-          store.getConfig('coachProfile'),
-          store.getConfig('exerciseAliases'),
-          store.getConfig('exerciseRules'),
-          store.energy.export(),
-        ]),
-      )
-      .digest('hex')
-      .slice(0, 16);
-    return `${revSeq.s}:${revSeq.c}:${recCnt.c}:${memCnt.c}:${msgCnt.c}:${cfgHash}`;
+  private libraryRevision() {
+    // Counts miss in-place edits such as a streaming reply becoming complete.
+    // SQLite tracks writes on this connection and commits from other connections separately.
+    const row = this.store.db.prepare('SELECT total_changes() AS writes, data_version FROM pragma_data_version').get()!;
+    return String(row.writes) + '/' + String(row.data_version);
   }
   async exchange(id: Identity, dir: ExchangeFolder, files: string[]) {
     const store = this.store;
@@ -219,8 +204,8 @@ export class PersonalSync {
       if (!ready) throw Error('Mac 已确认。请在 iPhone「同步 → 历史档案」备份、确认后继续。');
       store.setConfig('personalLibraryEnabled', true);
     }
-    const change = this.libraryStamp(store);
-    if (this.stamp === change && files.includes('library-' + id.device)) return;
+    if (this.published?.db === store.db && this.published.device === id.device &&
+        this.published.revision === this.libraryRevision() && files.includes('library-' + id.device)) return;
     let addedOperations = false;
     for (const r of store.records(true)) {
       if (Object.hasOwn(purged, r.id)) continue;
@@ -228,6 +213,7 @@ export class PersonalSync {
       if (replica && heads(replica).length > 1) continue;
       if (store.deviceRecords.userChange(r, true)) addedOperations = true;
     }
+    const snapshot = { db: store.db, device: id.device, revision: this.libraryRevision() };
     const data = withoutPurgedHistory(validateLibrary(libraryOf(store)), new Set(Object.keys(purged)));
     // Original bytes are already content addressed. Track uploaded hashes per archive so adding one photo only uploads the new one.
     const uploadedConfig = store.getConfig<{ archive: string; hashes: string[] }>('personalUploadedPhotos');
@@ -246,7 +232,9 @@ export class PersonalSync {
       store.setConfig('personalUploadedPhotos', { archive: id.archive, hashes: [...uploaded] });
     }
     await publishLibrary(id, data, dir, files, hashText);
-    this.stamp = this.libraryStamp(store);
-    return addedOperations || importedPeerFoods;
+    // Only acknowledge the snapshot that was actually uploaded. Edits made
+    // during photo/chunk writes must trigger another pass before going idle.
+    this.published = snapshot;
+    return addedOperations || importedPeerFoods || snapshot.db !== store.db || this.libraryRevision() !== snapshot.revision;
   }
 }

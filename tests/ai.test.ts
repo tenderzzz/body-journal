@@ -32,3 +32,28 @@ test('one chat request updates memory with receipt, creates no training record, 
  const before=JSON.stringify(store.memories());globalThis.fetch=async()=>response([{type:'response.output_text.delta',delta:JSON.stringify({answerMarkdown:'准备更新',memoryChanges:[{operation:'upsert',key:'training.duration',text:'45分钟',evidenceQuote:'以后改为45分钟'}]})}]);await assert.rejects(()=>service.chat('以后改为45分钟'),/中断/);assert.equal(JSON.stringify(store.memories()),before);assert.equal(store.messages().at(-1)!.status,'failed');
  globalThis.fetch=async()=>response([{type:'response.output_text.delta',delta:JSON.stringify({answerMarkdown:'这段日志可先讨论，通过记训练后入档。',memoryChanges:[]})},{type:'response.completed',response:{usage:{input_tokens:20,output_tokens:30}}}]);await service.chat('2026.10.22\n胸：\n卧推 50kg 4x8');assert.equal(store.records().length,0);assert.ok(store.messages().at(-1)!.trainingDraft);
 });
+
+test('Gemini chat saves the successful fallback model, including its archived reply', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bj-chat-model-'));
+  const store = new HealthStore(path.join(dir,'vault'), new FoodCatalog([]), path.join(dir,'inbox'), false);
+  t.after(() => { store.close(); rmSync(dir, { recursive:true, force:true }); });
+  store.setSettings({ ...store.getSettings(), provider:'gemini', geminiModel:'gemini-missing' });
+  const active = 'gemini-flash-latest';
+  const service = new AssistantService(store, {} as ChatGPTAuth,
+    { read:async () => ({ geminiKey:'fixture' }), write:async () => {} }, () => {}, x => x,
+    async url => {
+      if (String(url).includes('gemini-missing')) return new Response('not found', { status:404 });
+      if (String(url).includes('models?')) return Response.json({ models:[
+        { name:'models/' + active, supportedGenerationMethods:['generateContent'] },
+      ] });
+      assert.ok(String(url).includes(active));
+      const text = JSON.stringify({ answerMarkdown:'合成回复', memoryChanges:[] });
+      return response([{ candidates:[{ content:{parts:[{text}]}, finishReason:'STOP' }] }]);
+    });
+  await service.chat('你好');
+  assert.equal(store.messages().at(-1)?.modelRun?.model, active);
+  const backup = path.join(dir,'chat.bodyjournal');
+  store.backup(backup);
+  store.restoreFile(backup);
+  assert.equal(store.messages().at(-1)?.modelRun?.model, active);
+});

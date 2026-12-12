@@ -139,25 +139,67 @@ export function applyFoodPreset(item:Ingredient,preset:FoodPreset):Ingredient {
  if(b.unit==='g'||b.unit==='ml'&&preset.densityGramsPerMl)per100g=foodPer100g(preset);
  return {...item,productId:foodProductId(preset),foodId:null,nutrition:{source:preset.nutritionSource??'label',provenance:'preset',productId:foodProductId(preset),basis:`个人常用食物：${foodText(preset)}`,labelBasis:b,perBasis:macro(preset.perServing),...(per100g?{per100g}:{}),...(preset.densityGramsPerMl?{densityGramsPerMl:preset.densityGramsPerMl}:{})}};
 }
-/** User corrections are matched by identity, never by array position. */
+// Recipes may contain several servings of the same food. Match each occurrence
+// once, preferring a specific product/source and then the closest reported amount.
+function matchMealItems(inputs: Ingredient[], previous: Ingredient[], presetFor: (i: Ingredient) => FoodPreset | undefined) {
+ const matches = new Map<number, Ingredient>();
+ const used = new Set<number>();
+ if (!previous.some(item => item.userCorrected || isDishTemplateIngredient(item))) return { matches, used };
+ const candidates: { input: number; prior: number; rank: number; distance: number }[] = [];
+ for (const [input, item] of inputs.entries()) {
+  const preset = presetFor(item);
+  const product = item.productId ?? (preset && foodProductId(preset));
+  const name = normalizeFoodName(item.name);
+  const amount = ingredientAmount(item);
+  // A shared generic catalog entry is not evidence for pairing two different dishes.
+  const uniqueId = item.foodId !== null && inputs.filter(i => i.foodId === item.foodId).length === 1 &&
+   previous.filter(i => i.foodId === item.foodId).length === 1;
+  for (const [prior, saved] of previous.entries()) {
+   if (!saved.userCorrected && !isDishTemplateIngredient(saved)) continue;
+   if (product && saved.productId && product !== saved.productId) continue;
+   if (item.compositionGroup && saved.compositionGroup && item.compositionGroup !== saved.compositionGroup) continue;
+   if (item.role && saved.role && item.role !== saved.role) continue;
+   if (item.foodState && item.foodState !== 'unknown' && saved.foodState && saved.foodState !== 'unknown' &&
+    item.foodState !== saved.foodState) continue;
+   const sameProduct = !!product && product === saved.productId;
+   const sameName = name === normalizeFoodName(saved.name);
+   const sameFood = item.foodId !== null && item.foodId === saved.foodId;
+   if (!sameProduct && !sameName && !(sameFood && uniqueId)) continue;
+   const sameSource = !!item.quickMealSourceId && item.quickMealSourceId === saved.quickMealSourceId;
+   const sameGroup = !!item.compositionGroup && item.compositionGroup === saved.compositionGroup;
+   const rank = (sameSource ? 16 : 0) + (sameProduct ? 8 : 0) + (sameGroup ? 4 : 0) +
+    (sameName ? 2 : 0) + (sameFood ? 1 : 0);
+   const before = ingredientAmount(saved);
+   const distance = amount.unit === before.unit
+    ? Math.abs(amount.low - before.low) + Math.abs(amount.high - before.high)
+    : Infinity;
+   candidates.push({ input, prior, rank, distance });
+  }
+ }
+ candidates.sort((a,b) => b.rank - a.rank || a.distance - b.distance);
+ for (const { input, prior } of candidates) {
+  if (matches.has(input) || used.has(prior)) continue;
+  matches.set(input, previous[prior]);
+  used.add(prior);
+ }
+ return { matches, used };
+}
+
 export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPreset[],options:{previous?:Ingredient[];manual?:boolean;text?:string;attachHashes?:string[]}={}):Ingredient[] {
- const corrections=(options.previous??[]).filter(i=>i.userCorrected),corrected=new Map(corrections.map(i=>[ingredientIdentity(i),i]));
- const retained = new Set<Ingredient>();
- const nameIdentity=(i:Ingredient)=>`${normalizeFoodName(i.name)}|${i.foodState??'unknown'}|${i.compositionGroup??''}`;
  const orderName=standaloneDrinkName(options.text??'',ingredients);
  const orderPreset=orderName?matchDrinkOrderPreset(presets,orderName):undefined;
- const prepared=ingredients.map(input=>{
-  const sameName=corrections.filter(i=>nameIdentity(i)===nameIdentity(input)&&(!input.productId||i.productId===input.productId));
-  const previous=corrected.get(ingredientIdentity(input))??(sameName.length===1?sameName[0]:undefined);
-  const templates = options.previous?.filter(i => isDishTemplateIngredient(i) && !i.userCorrected &&
-    (ingredientIdentity(i) === ingredientIdentity(input) || nameIdentity(i) === nameIdentity(input)));
-  const template = templates?.length === 1 ? templates[0] : undefined;
+ const presetFor=(item:Ingredient)=>(!item.productId||orderPreset&&foodProductId(orderPreset)===item.productId?orderPreset:undefined)??matchFoodPreset(presets,item.name,item.productId);
+ const prior=options.manual?[]:options.previous??[];
+ const {matches,used}=matchMealItems(ingredients,prior,presetFor);
+ const prepared=ingredients.map((input,index)=>{
+  const matched=matches.get(index);
+  const previous=matched?.userCorrected?matched:undefined;
+  const template=matched&&!matched.userCorrected?matched:undefined;
   let item: Ingredient;
   if (options.manual) {
    item = isDishTemplateIngredient(input) && input.userCorrected === false ? {...input}
     : {...input, userCorrected:true, portionSource:input.portionSource ?? 'reported'};
   } else if (previous) {
-   retained.add(previous);
    item = {...previous};
   } else {
    item = {...input, quickMealSourceId:template?.quickMealSourceId, userCorrected:template ? false : undefined};
@@ -173,7 +215,7 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
   // Image evidence traces the OCR to an actual attachment, without claiming OCR verification.
   const currentLabel=label?.source==='label'&&label.provenance==='current'&&(quotedText||imageTrace);
   if((item.userCorrected || options.manual && isDishTemplateIngredient(item)) && (!!item.nutrition||item.foodId!==null)||currentLabel)return item;
-  const p=(!item.productId||orderPreset&&foodProductId(orderPreset)===item.productId?orderPreset:undefined)??matchFoodPreset(presets,item.name,item.productId);
+  const p=presetFor(item);
   if(p){
    let nextItem=item;
    const pb=labelBasisOf(p);
@@ -208,10 +250,8 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
   if(item.nutrition?.provenance==='manual')item={...item,nutrition:{...item.nutrition,provenance:undefined}};
   return item;
  });
- if (!options.manual) {
-  for (const item of corrections) {
-   if (item.quickMealSourceId && !retained.has(item)) prepared.push({ ...item });
-  }
+ for (const [index,item] of prior.entries()) {
+  if (item.userCorrected && item.quickMealSourceId && !used.has(index)) prepared.push({ ...item });
  }
  const whole=new Map(prepared.filter(i=>i.compositionGroup&&i.role==='whole_dish').map(i=>[i.compositionGroup!,i]));
  return prepared.map(i=>{

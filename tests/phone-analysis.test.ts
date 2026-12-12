@@ -404,3 +404,71 @@ test('migration requires two local backups and consent, chunks recover after int
   assert.equal(replacement.record(r.id).updatedAt, store.record(r.id).updatedAt);
   assert.deepEqual(replacement.memories().map((m) => m.id).sort(), store.memories().map((m) => m.id).sort());
 });
+
+test('phone rejects an empty refinement without replacing a saved quick meal or its macros', async () => {
+  const { phone } = rig(randomUUID());
+  const service = new PhoneAnalysis(phone, { async infer() { return response({ ...output, ingredients: [] }); } });
+  const picked = pickQuickMeal('dish:rice', '米饭', [normalizeTemplateIngredient(rice)]);
+  picked.scale = 0.5;
+  const quick = materializePicks([picked], 1, new FoodCatalog(data.foods));
+  const saved = await phone.save(await service.buildLocalMeal(record(), quick.ingredients), null);
+  const before = await phone.row(saved.record.id);
+  await assert.rejects(service.analyze(saved, []), /食材/);
+  assert.deepEqual(await phone.row(saved.record.id), before);
+});
+
+test('changing a profile while a library part is uploading schedules the newer snapshot and then settles', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bj-publish-'));
+  const store = new HealthStore(path.join(root, 'vault'), new FoodCatalog([]), path.join(root, 'inbox'), false);
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const id = { device: randomUUID(), archive: randomUUID() }, { folder } = remote();
+  store.deviceRecords.bind(id.archive);
+  store.setConfig('personalLibraryEnabled', true);
+  store.setConfig('personalMigrationConfirmed', true);
+  const sync = new PersonalSync(store);
+  const write = folder.write;
+  let changed = false, manifests = 0;
+  folder.write = async (name, value) => {
+    if (name.startsWith('part-') && !changed) {
+      changed = true;
+      const current = store.getSettings();
+      store.setSettings({ ...current, goals: { ...current.goals, goal: '上传过程中修改的目标' } });
+    }
+    if (name.startsWith('library-')) manifests++;
+    await write(name, value);
+  };
+  const exchangeOnce = async () => sync.exchange(id, folder, await folder.list());
+  assert.ok(await exchangeOnce());
+  await exchangeOnce();
+  const latest = await pullLibrary(id.archive, folder, await folder.list());
+  assert.equal(JSON.parse(latest!.text).goals.goal, '上传过程中修改的目标');
+  assert.ok(!(await exchangeOnce()));
+  assert.equal(manifests, 2);
+});
+
+test('in-place completion of a streaming reply during publication is sent even when row counts are unchanged', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'bj-reply-'));
+  const store = new HealthStore(path.join(root, 'vault'), new FoodCatalog([]), path.join(root, 'inbox'), false);
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const id = { device: randomUUID(), archive: randomUUID() }, { folder } = remote();
+  store.deviceRecords.bind(id.archive);
+  store.setConfig('personalLibraryEnabled', true);
+  store.setConfig('personalMigrationConfirmed', true);
+  const message = { id: randomUUID(), role: 'assistant' as const, text: '', createdAt: at,
+    status: 'streaming' as const, sources: [], stale: false, provider: 'gemini' };
+  store.putMessage(message);
+  const sync = new PersonalSync(store);
+  const write = folder.write;
+  let edited = false;
+  folder.write = async (name, value) => {
+    await write(name, value);
+    if (!edited && name.startsWith('library-')) {
+      edited = true;
+      store.putMessage({ ...message, status: 'complete', text: '回复已生成' });
+    }
+  };
+  assert.ok(await sync.exchange(id, folder, await folder.list()));
+  assert.ok(!(await sync.exchange(id, folder, await folder.list())));
+  const current = await pullLibrary(id.archive, folder, await folder.list());
+  assert.equal(JSON.parse(current!.text).messages[0].text, '回复已生成');
+});

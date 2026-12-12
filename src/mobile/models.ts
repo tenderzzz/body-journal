@@ -374,6 +374,6 @@ export class MobileModels {
         },
       },
     });
-    return { ...result, provider, model };
+    return { ...result, provider, model: activeModel };
   }
 }
