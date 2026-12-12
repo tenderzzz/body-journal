@@ -8,6 +8,9 @@ on:
       - 'native/**'
       - 'mobile/**'
       - 'src/mobile/**'
+      - 'src/shared/food.ts'
+      - 'electron/core/record-analysis.ts'
+      - 'electron/core/personal-library.ts'
       - 'src/shared/quick-meals.ts'
       - 'src/shared/dishes.ts'
       - 'src/ui/appearance.css'
@@ -60,6 +63,25 @@ jobs:
           if-no-files-found: error
       - name: Verify native sync, meal selection and calibration in the packaged Mac app
         run: |
-          npm test
+          BODYJOURNAL_LARGE_TEST=1 npm test
           npm run package
           node scripts/meal-calibration-smoke.mjs
+
+  device-ui:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --only-shell chromium
+      - run: npm run build:phone && npm run package
+      - name: Verify offline photo capture, portion edits and two-way sync with isolated profiles
+        run: |
+          export BODYJOURNAL_APP="$(node -p "require('./release/build.json').extractedBundle")/Contents/MacOS/BodyJournal"
+          npm run test:device-ui

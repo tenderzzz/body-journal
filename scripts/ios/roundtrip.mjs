@@ -1,7 +1,6 @@
 // Production React UIs and Electron IPC, with system pickers replaced by synthetic input.
 // The phone bridge below uses the same on-disk Swift SQLite and file transport as the iOS target.
 import { _electron, chromium, expect } from '@playwright/test';
-import electron from 'electron';
 import { checkRecordForms } from './check-record-forms.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -34,7 +33,7 @@ try {
     native,
   ]);
   app = await _electron.launch({
-    executablePath: process.env.BODYJOURNAL_APP ?? electron,
+    executablePath: process.env.BODYJOURNAL_APP ?? (await import('electron')).default,
     args: process.env.BODYJOURNAL_APP ? [] : [process.cwd()],
     env: { ...process.env, HEALTH_TEST_VAULT: vault },
     timeout: 45000,
@@ -56,7 +55,7 @@ try {
   const archive = recovery.split('.')[1],
     device = randomUUID();
   await mac.getByRole('button', { name: '收起配对码' }).click();
-  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  browser = await chromium.launch({ channel: process.env.CI ? undefined : 'chrome', headless: true });
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     isMobile: true,
@@ -116,8 +115,8 @@ try {
   if (process.env.BODYJOURNAL_SCREENSHOT)
     await iphone.screenshot({ path: process.env.BODYJOURNAL_SCREENSHOT.replace('.png', '-meal.png') });
   await iphone.getByLabel('原文').fill(fixture.text);
-  await iphone.getByRole('button', { name: /添加照片/ }).click();
-  await iphone.getByLabel('选入照片 1').check();
+  await iphone.getByRole('group', { name: '添加照片' }).getByRole('button', { name: '从相册选取' }).click();
+  await expect(iphone.getByLabel('选入照片 1')).toBeChecked();
   await iphone.getByRole('button', { name: '保存到本机' }).click();
   await expect(iphone.locator('.entry-text')).toHaveText(fixture.text);
   await iphone.reload();
