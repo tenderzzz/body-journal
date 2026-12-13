@@ -15,7 +15,7 @@ import type { HealthRecord, Analysis, Food, Ingredient, Memory, SetEntry } from 
 import { foodProductId } from '../shared/food';
 import { QUICK_MEAL_ASSUMPTION, refineQuickMealRecord } from '../shared/quick-meals';
 import type { PersonalLibrary } from '../shared/personal-library';
-import type { MobileModels } from './models';
+import type { AnalysisTarget, MobileModels } from './models';
 import { stamp, type Row, type PhoneJournalModel } from './journal';
 let catalogPromise: Promise<FoodCatalog> | undefined;
 export function loadCatalog(): Promise<FoodCatalog> {
@@ -143,12 +143,16 @@ export class PhoneAnalysis {
   private pending = new Map<string, Promise<Row>>();
   constructor(
     private phone: PhoneJournalModel,
-    private models: Pick<MobileModels, 'infer'>,
+    private models: Pick<MobileModels, 'infer'> & Partial<Pick<MobileModels, 'target'>>,
   ) {}
-  analyze(row: Row, photos: number[]) {
+  target() {
+    if (!this.models.target) throw Error('无法确认分析服务。');
+    return this.models.target();
+  }
+  analyze(row: Row, photos: number[], target = this.models.target?.()) {
     const existing = this.pending.get(row.record.id);
     if (existing) return existing;
-    const request = this.run(row, photos).finally(() => this.pending.delete(row.record.id));
+    const request = this.run(row, photos, target).finally(() => this.pending.delete(row.record.id));
     this.pending.set(row.record.id, request);
     return request;
   }
@@ -204,7 +208,7 @@ export class PhoneAnalysis {
       detail,
     };
   }
-  private async run(row: Row, photos: number[]) {
+  private async run(row: Row, photos: number[], target?: AnalysisTarget) {
     const r = row.record,
       source = refineQuickMealRecord(healthRecord(r));
     if (r.deleted || !['meal', 'training'].includes(r.kind)) throw Error('请选择一条有效餐食或训练记录。');
@@ -239,6 +243,7 @@ export class PhoneAnalysis {
       ),
       prompt,
       images,
+      target,
     );
     const { a } = parseAnalysisOutput(input, parseModelJSON(reply.text), reply.provider);
     // Model-proposed memories need supporting evidence. A phone analysis may read confirmed memories.

@@ -159,6 +159,8 @@ test('review needs 21 unchanged target days, 15 complete food days and three wei
   const store=setup(t);assert.equal(store.energy.review(now).eligible,false);
   assert.equal(eligible(store).eligible,true);
   store.energy.saveDay({date:'2026-10-06',mealComplete:false,activityComplete:true},now);
+  assert.equal(store.energy.review(now).completeDays,20);
+  complete(store,'2026-10-06');
   assert.equal(store.energy.review(now).completeDays,21);
   store.importEnvelope({version:1,id:randomUUID(),kind:'meal',occurredAt:'2026-10-06T18:00:00+08:00',timezone:'Asia/Shanghai',text:'该日还有待分析餐食'});
   assert.equal(store.energy.review(now).completeDays,20);
@@ -262,12 +264,17 @@ test('legacy duration repair preserves raw text and history and is idempotent',t
   assert.equal(store.migrateEnergyParsing(),1);assert.equal(store.record(r.id).analysis?.run?.minutes,18);assert.equal(store.history(r.id).length,1);assert.equal(readFileSync(path.join(store.root,'raw',r.id+'.json'),'utf8'),raw);assert.equal(store.migrateEnergyParsing(),0);
 });
 
-test('historical analyzed days use automatic readiness even with legacy unchecked inputs, then update after additions',t=>{
+test('explicit gaps override analysis, retain intake and can be cleared after checking',t=>{
   const store=setup(t);store.energy.saveProfile(profile,now);weight(store,'2026-10-20');
   const m=meal(store,'2026-10-20',{low:1500,high:1700});
   store.energy.saveDay({date:'2026-10-20',mealComplete:false,activityComplete:false},now);
   const historical=store.energy.overview(now,'2026-10-20');
-  assert.equal(historical.days.at(-1)?.mealComplete,true);assert.ok(historical.balance);assert.equal(historical.activityComplete,true);
+  assert.equal(historical.days.at(-1)?.mealComplete,false);assert.equal(historical.balance,null);assert.equal(historical.activityComplete,false);
+  assert.deepEqual(historical.days.at(-1)?.intake,m.analysis!.macros!.kcal);
+  store.energy.saveSteps({date:'2026-10-20',timezone:'Asia/Shanghai',steps:3000},now);
+  assert.equal(store.energy.day('2026-10-20').coverageGap,'餐食和活动漏记');
+  complete(store,'2026-10-20');
+  assert.ok(store.energy.day('2026-10-20').balance);
   const extra=meal(store,'2026-10-20',{low:200,high:300});
   assert.deepEqual(store.energy.overview(now,'2026-10-20').days.at(-1)?.intake,{low:1700,high:2000});
   store.revise(extra.id,{text:'修改分量待重分析'},extra.revision);
@@ -283,4 +290,29 @@ test('queued reanalysis changes energy evidence while preserving the recorded in
   store.markAnalysisQueued(m.id);
   assert.notEqual(store.energy.hash(today,today),before);assert.equal(store.energy.day(today).balance,null);
   assert.deepEqual(store.energy.day(today).intake.kcal,m.analysis!.macros!.kcal);
+});
+
+test('seven partially logged days leave 21 usable days, without reversing the energy adjustment',t=>{
+  const s=setup(t);
+  s.energy.saveProfile({...profile,age:22,heightCm:178,usualSteps:5000},now);
+  for(let i=1;i<=28;i++){
+    const date=addDays(today,-i);
+    if(i%2===0)weight(s,date,70);
+    const kcal=i<=7?1100:2200;
+    meal(s,date,{low:kcal,high:kcal});
+    if(i<=7)s.energy.saveDay({date,mealComplete:false,activityComplete:false},now);
+  }
+  const check=s.energy.calibrationCheck(now);
+  assert.equal(check.windowDays,28);
+  assert.equal(check.validDays,21);
+  assert.equal(check.avgIntakeKcal,2200);
+  assert.equal(check.suggestedOffsetKcal,20);
+  assert.equal(check.sampleDays?.filter(d=>d.excluded?.includes('漏记')).length,7);
+  assert.equal(s.energy.trendWeeks(addDays(today,-1)).at(-1)?.intakeDays,0);
+  const date=addDays(today,-1);
+  assert.deepEqual(s.energy.day(date).intake.kcal,{low:1100,high:1100});
+  s.energy.saveDay({date,mealComplete:true,activityComplete:false},now);
+  assert.equal(s.energy.calibrationCheck(now).validDays,21);
+  s.energy.saveDay({date,mealComplete:true,activityComplete:true,autoCoverage:false},now);
+  assert.equal(s.energy.calibrationCheck(now).validDays,22);
 });

@@ -1,3 +1,4 @@
+import { peerSummary } from '../shared/device-version';
 import { useEffect, useState } from 'react';
 import type {MigrationInventory} from '../../electron/core/personal-library';
 import QRCode from 'qrcode';
@@ -11,7 +12,7 @@ import {
 import type { HealthRecord } from '../shared/types';
 import { SyncConflict } from './SyncConflict';
 type Run = <T = unknown>(action: string, payload?: unknown) => Promise<T>;
-export function DeviceSettings({ run, onSource }: { run: Run; onSource: (id: string) => void }) {
+export function DeviceSettings({ version, run, onSource }: { version: string; run: Run; onSource: (id: string) => void }) {
   const [inventory,setInventory]=useState<MigrationInventory>();
   const [status, set] = useState<SyncSettings>(),
     [key, setKey] = useState(''),
@@ -58,6 +59,7 @@ export function DeviceSettings({ run, onSource }: { run: Run; onSource: (id: str
   return (
     <section className="settings-section">
       <h2>iPhone 双向同步</h2>
+      <p><strong>本机 Mac {version}</strong><br/>iPhone · {peerSummary(status?.peerVersion)}</p>
       <p>
         在 iCloud Drive 选择专用目录。配对后自动补齐历史记录，持续同步新增、修改、删除和恢复。iPhone 可查看
         能量、身体、步数和训练趋势。两端升级后可在下方迁移完整历史。

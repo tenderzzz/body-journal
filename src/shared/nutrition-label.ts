@@ -19,6 +19,7 @@ export type OcrObservation = {
 
 export type ParsedNutritionLabel = {
   basis: FoodBasis;
+  basisDetected: boolean;
   kcal: number | null;
   energyKj: number | null;
   energyOriginalText?: string;
@@ -79,7 +80,7 @@ function normalizeOcrLine(raw: string): string {
     .trim();
 }
 
-function detectBasisAndColumn(lines: string[]): { basis: FoodBasis; preferredCol: number } {
+function detectBasisAndColumn(lines: string[]): { basis: FoodBasis; preferredCol: number; unknown?: boolean } {
   for (const raw of lines) {
     const line = normalizeOcrLine(raw);
     const servingWithMass = line.match(
@@ -114,7 +115,7 @@ function detectBasisAndColumn(lines: string[]): { basis: FoodBasis; preferredCol
       return { basis: { quantity: 1, unit: 'serving' }, preferredCol: 0 };
     }
   }
-  return { basis: { quantity: 100, unit: 'g' }, preferredCol: 0 };
+  return { basis: { quantity: 100, unit: 'g' }, preferredCol: 0, unknown: true };
 }
 
 type RowNumbers = {
@@ -184,8 +185,8 @@ export function parseNutritionLabel(input: {
       : (input.rawText ?? '').split(/\r?\n/);
 
   const lines = rawLines.map(normalizeOcrLine).filter(Boolean);
-  const { basis, preferredCol } = detectBasisAndColumn(lines);
-  const isPer100 = (basis.unit === 'g' || basis.unit === 'ml') && basis.quantity === 100;
+  const { basis, preferredCol, unknown } = detectBasisAndColumn(lines);
+  const isPer100 = !unknown && (basis.unit === 'g' || basis.unit === 'ml') && basis.quantity === 100;
 
   let rawEnergy: { num: number; unit: string; nrvPercent: number | null } | null = null;
   let protein: number | null = null;
@@ -321,6 +322,7 @@ export function parseNutritionLabel(input: {
 
   return {
     basis,
+    basisDetected: !unknown,
     kcal,
     energyKj,
     energyOriginalText,

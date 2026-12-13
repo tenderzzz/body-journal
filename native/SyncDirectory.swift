@@ -90,7 +90,7 @@ final class SyncDirectory {
   }
   private func allowed(_ name: String) -> Bool {
     name.range(
-      of: "^(op-\(guid)|ack-\(guid)-\(guid)|img-[a-f0-9]{64}|overview-\(guid)|view-[a-f0-9]{64}|library-\(guid)|ready-\(guid)|part-[a-f0-9]{64}|attempt-\(guid)|foods-\(guid)|purged-\(guid))$", options: .regularExpression) != nil
+      of: "^(op-\(guid)|ack-\(guid)-\(guid)|img-[a-f0-9]{64}|overview-\(guid)|view-[a-f0-9]{64}|library-\(guid)|ready-\(guid)|build-\(guid)|part-[a-f0-9]{64}|attempt-\(guid)|foods-\(guid)|purged-\(guid))$", options: .regularExpression) != nil
   }
   private func plain(_ data: Data, _ name: String) throws -> Data {
     do {

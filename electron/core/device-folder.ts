@@ -1,3 +1,4 @@
+import { exchangeVersions, type DeviceVersions } from '../../src/shared/device-version';
 import {PersonalSync} from './personal-library';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -27,7 +28,7 @@ import {
 } from '../../src/shared/storage-cleanup';
 import type { InboxSync } from './inbox';
 
-type Prefs = { device: string; enabled: boolean; folder?: string; archive?: string };
+type Prefs = { versions?: DeviceVersions; device: string; enabled: boolean; folder?: string; archive?: string };
 type Secrets = { read: () => Promise<string>; write: (code: string) => Promise<void> };
 export class NativeFolder implements ExchangeFolder {
   private sessionProc?: ReturnType<typeof spawn>;
@@ -180,6 +181,7 @@ export class MacDeviceSync {
     private binary: string,
     private secrets: Secrets,
     private changed: () => void,
+    private appVersion?: string,
   ) {
     this.personal=new PersonalSync(store);
     this.prefs = existsSync(file)
@@ -198,6 +200,8 @@ export class MacDeviceSync {
       ...this.prefs,
       archive: this.store.deviceRecords.archive,
       report: this.report,
+      peerVersion: this.prefs.versions?.peer?.archive === this.store.deviceRecords.archive
+        ? this.prefs.versions?.peer : undefined,
       conflicts: replicas.filter((r) => heads(r).length > 1).map((r) => r.ops[0].record.id),
       pending: replicas.reduce(
         (n, r) => n + r.ops.filter((o) => o.device === this.prefs.device && !r.written.includes(o.id)).length,
@@ -331,6 +335,16 @@ export class MacDeviceSync {
           }
         } catch (e) {
           this.report.issues.push('历史档案：' + (e as Error).message);
+        }
+        if (this.appVersion) {
+          try {
+            const previous = this.prefs.versions;
+            const versions = await exchangeVersions({ archive, device, platform: 'mac', version: this.appVersion }, dir, files, previous);
+            if (versions.sent !== previous?.sent || versions.peer !== previous?.peer) {
+              this.prefs.versions = versions;
+              this.save();
+            }
+          } catch { this.report.issues.push('设备版本信息等待同步。'); }
         }
         const now = new Date();
         const revSeq = this.store.db.prepare('SELECT coalesce(max(seq),0) AS s, count(*) AS c FROM revisions').get()!;

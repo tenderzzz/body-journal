@@ -235,6 +235,7 @@ test('iPhone followup appends text for local evidence checks and queue halts on 
 
   let calls = 0;
   const queue = new PhoneAnalysisQueue(phone, {
+    target: () => ({ provider: 'deepseek', model: 'deepseek-flash', account: 'fixture' }),
     analyze: async () => {
       calls++;
       throw Error('模型账户余额或额度不足。输入已保留，请查看余额或充值后重试。');

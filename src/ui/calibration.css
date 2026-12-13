@@ -29,3 +29,8 @@
 @container (max-width: 245px) {
   .phone .calibration-card .calibration-readings { grid-template-columns: 1fr; row-gap: 12px; }
 }
+
+.calibration-samples { font-size: 13px; line-height: 1.6; margin-block: 6px; }
+.calibration-samples summary { cursor: pointer; }
+.calibration-samples div { display: flex; gap: 12px; align-items: baseline; }
+.calibration-samples time { white-space: nowrap; font-variant-numeric: tabular-nums; }

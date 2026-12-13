@@ -3,7 +3,7 @@ import { Gauge } from 'lucide-react';
 import type { EnergyCalibrationCheck } from '../shared/types';
 import './calibration.css';
 
-type Reading = Pick<EnergyCalibrationCheck, 'eligible' | 'validDays' | 'windowDays' | 'impliedMaintenanceKcal' | 'formulaMaintenanceKcal' | 'suggestedOffsetKcal' | 'conclusion'>;
+type Reading = Pick<EnergyCalibrationCheck, 'sampleDays' | 'eligible' | 'validDays' | 'windowDays' | 'impliedMaintenanceKcal' | 'formulaMaintenanceKcal' | 'suggestedOffsetKcal' | 'conclusion'>;
 type Action = 'apply' | 'reset';
 const number = new Intl.NumberFormat('zh-CN');
 const signed = (value: number) => (value > 0 ? '+' : value < 0 ? '−' : '') + number.format(Math.abs(value));
@@ -41,12 +41,17 @@ export function CalibrationCard({ reading, activeOffset, onAction }: {
   return <section className="calibration-card" aria-label="个人消耗校准参考">
     <header className="calibration-heading">
       <span className="calibration-icon" aria-hidden="true"><Gauge size={20} /></span>
-      <div><h2>个人消耗校准参考</h2><p>近 {reading.windowDays} 天 · {reading.validDays} 天记录完整</p></div>
+      <div><h2>个人消耗校准参考</h2><p>近 {reading.windowDays} 天 · {reading.validDays} 天纳入估算</p></div>
     </header>
     {hasEstimate ? <dl className="calibration-readings">
       <div><dt>体重趋势估算</dt><dd><span>{number.format(reading.impliedMaintenanceKcal!)}</span> <small>kcal/天</small></dd></div>
       <div><dt>默认公式估算</dt><dd><span>{number.format(reading.formulaMaintenanceKcal!)}</span> <small>kcal/天</small></dd></div>
     </dl> : <p className="calibration-explanation">{reading.conclusion}</p>}
+    {reading.sampleDays && <details className="calibration-samples">
+      <summary>查看纳入日期和排除原因</summary>
+      <p>按已记录的餐食估算。若有漏记，可在 Mac 的当天记录核对中标注。</p>
+      {reading.sampleDays.slice().reverse().map(s=><div key={s.date}><time>{s.date}</time> {s.excluded ?? '纳入'}</div>)}
+    </details>}
     <footer className="calibration-footer">
       <div><strong>{activeOffset === null ? '当前使用默认公式' : '已启用校准 · ' + signed(activeOffset) + ' kcal/天'}</strong>
         {canApply && <p>建议从今天起调整 {signed(offset!)} kcal/天</p>}

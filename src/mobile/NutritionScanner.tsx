@@ -44,7 +44,7 @@ export function NutritionLabelCard({
   const [name, setName] = useState(initPreset?.name ?? '');
   const [brand, setBrand] = useState(initPreset?.brand ?? '');
   const [basisQty, setBasisQty] = useState(String(initBasis.quantity));
-  const [basisUnit, setBasisUnit] = useState<FoodUnit>(initBasis.unit);
+  const [basisUnit, setBasisUnit] = useState<FoodUnit | ''>(initBasis.unit);
   const [kjInput, setKjInput] = useState('');
   const [kcalInput, setKcalInput] = useState(
     initPreset ? String(initPreset.perServing.kcal) : '',
@@ -58,6 +58,7 @@ export function NutritionLabelCard({
   const [fatInput, setFatInput] = useState(
     initPreset ? String(initPreset.perServing.fat) : '',
   );
+  const [scanned, setScanned] = useState(false);
   const [energyNote, setEnergyNote] = useState('');
   const [decimalNote, setDecimalNote] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
@@ -76,15 +77,17 @@ export function NutritionLabelCard({
       const res = await model.call<OcrCallResult>(method);
       if (res.cancelled) return;
       const parsed = parseNutritionLabel({ observations: res.observations ?? [] });
-      setBasisQty(String(parsed.basis.quantity));
-      setBasisUnit(parsed.basis.unit);
-      setEatenQty(String(parsed.basis.quantity));
-      if (parsed.energyKj !== null) setKjInput(String(parsed.energyKj));
-      else setKjInput('');
-      if (parsed.kcal !== null) setKcalInput(String(parsed.kcal));
-      if (parsed.protein !== null) setProteinInput(String(parsed.protein));
-      if (parsed.carbs !== null) setCarbsInput(String(parsed.carbs));
-      if (parsed.fat !== null) setFatInput(String(parsed.fat));
+      const qty = parsed.basisDetected ? String(parsed.basis.quantity) : '';
+      setScanned(true);
+      setBasisQty(qty);
+      setBasisUnit(parsed.basisDetected ? parsed.basis.unit : '');
+      setEatenQty(qty);
+      setKjInput(String(parsed.energyKj ?? ''));
+      setKcalInput(String(parsed.kcal ?? ''));
+      setProteinInput(String(parsed.protein ?? ''));
+      setCarbsInput(String(parsed.carbs ?? ''));
+      setFatInput(String(parsed.fat ?? ''));
+      setKeepPhoto(false);
       setEnergyNote(parsed.energyOriginalText ?? '');
       setDecimalNote(parsed.decimalRepairedWarning ?? '');
       setPreviewUrl(res.previewUrl ?? '');
@@ -125,8 +128,8 @@ export function NutritionLabelCard({
       return;
     }
     const bQty = Number(basisQty);
-    if (!Number.isFinite(bQty) || bQty <= 0 || bQty > 5000) {
-      setError('请填写有效的标签基准数量。');
+    if (!basisUnit || !Number.isFinite(bQty) || bQty <= 0 || bQty > 5000) {
+      setError('请核对标签计量数量和单位。');
       return;
     }
     if (!Number.isFinite(kcalNum) || kcalNum < 0 || !hasMacros || pNum < 0 || cNum < 0 || fNum < 0) {
@@ -279,6 +282,7 @@ export function NutritionLabelCard({
             step="any"
             min="0.1"
             max="5000"
+            placeholder={scanned ? "未识别" : undefined}
             value={basisQty}
             onChange={(e) => setBasisQty(e.target.value)}
           />
@@ -290,6 +294,7 @@ export function NutritionLabelCard({
             value={basisUnit}
             onChange={(e) => setBasisUnit(e.target.value as FoodUnit)}
           >
+            {!basisUnit && <option value="">未识别，请选择</option>}
             <option value="g">克 (g)</option>
             <option value="ml">毫升 (ml)</option>
             <option value="serving">份</option>
@@ -326,7 +331,7 @@ export function NutritionLabelCard({
             step="any"
             min="0"
             value={kcalInput}
-            placeholder="如 203"
+            placeholder={scanned ? "未识别" : "如 203"}
             onChange={(e) => setKcalInput(e.target.value)}
           />
         </label>
@@ -345,6 +350,7 @@ export function NutritionLabelCard({
             inputMode="decimal"
             step="any"
             min="0"
+            placeholder={scanned ? "未识别" : undefined}
             value={proteinInput}
             onChange={(e) => setProteinInput(e.target.value)}
           />
@@ -356,6 +362,7 @@ export function NutritionLabelCard({
             inputMode="decimal"
             step="any"
             min="0"
+            placeholder={scanned ? "未识别" : undefined}
             value={carbsInput}
             onChange={(e) => setCarbsInput(e.target.value)}
           />
@@ -367,12 +374,16 @@ export function NutritionLabelCard({
             inputMode="decimal"
             step="any"
             min="0"
+            placeholder={scanned ? "未识别" : undefined}
             value={fatInput}
             onChange={(e) => setFatInput(e.target.value)}
           />
         </label>
       </div>
 
+      {scanned && (!basisUnit || !basisQty || !hasMacros || !Number.isFinite(kcalNum)) && (
+        <p role="status">有项目未识别，请按这张标签补全后再保存。标为零的项目请填 0。</p>
+      )}
       {decimalNote && (
         <p style={{ margin: '6px 0', fontSize: 13, color: '#92400e' }} role="status">
           {decimalNote}
@@ -398,7 +409,7 @@ export function NutritionLabelCard({
       {mode === 'meal' && (
         <>
           <label>
-            本次吃了多少（{FOOD_UNIT_NAMES[basisUnit]}）
+            本次吃了多少（{basisUnit ? FOOD_UNIT_NAMES[basisUnit] : '请先选择单位'}）
             <input
               type="number"
               inputMode="decimal"

@@ -37,6 +37,7 @@ import type { PhoneInsights } from '../shared/phone-insights';
 import { PhoneAnalysis, healthRecord } from './analysis';
 import { detailOf } from '../shared/record-detail';
 import { RecordAnalysis } from './RecordAnalysis';
+import { formatVersion, peerSummary } from '../shared/device-version';
 import { canQueue, jobLabels, PhoneAnalysisQueue, queueVersion } from './analysis-queue';
 import { AnalysisQueuePanel } from './AnalysisQueuePanel';
 import { localInsights } from './local-insights';
@@ -48,7 +49,7 @@ import { PhoneDateField } from './PhoneDateField';
 import { QuickMealPicker } from '../ui/QuickMealPicker';
 import { pickQuickMeal } from '../shared/quick-meals';
 import { FoodLibraryPanel, NutritionLabelCard } from './NutritionScanner';
-import { MobileModels } from './models';
+import { MobileModels, targetLabel } from './models';
 import { ModelSettings } from './ModelSettings';
 import './phone.css';
 
@@ -553,6 +554,8 @@ function Pairing({
   return (
     <main className="phone-content">
       <h1>设备同步</h1>
+      <p><strong>本机 iPhone {id.version ? formatVersion({version:id.version, build:id.build}) : '版本未知'}</strong>
+        <br/>Mac · {peerSummary(id.peerVersion)}</p>
       <ModelSettings models={models} />
       <FoodLibraryPanel model={model} sync={sync} at={report?.at} />
       <LibraryPanel model={model} sync={sync} at={report?.at} />
@@ -689,7 +692,7 @@ export function PhoneJournal() {
   const reload = async () => {
     const seq = ++reloadSeq.current;
     const [id, list, insights, history] = await Promise.all([
-      model.identity(),
+      model.displayIdentity(),
       model.rows(),
       model.insights(),
       model.library(),
@@ -815,6 +818,7 @@ export function PhoneJournal() {
     const job = latestJobs.get(v.record.id);
     return canQueue(v) && !(job && job.version === queueVersion(v) && (job.state === 'waiting' || job.state === 'running'));
   };
+  const batchTarget = batch ? analysisQueue.target() : undefined;
   const selectedRows = batch ? rows.filter((v) => batch.get(v.record.id) === queueVersion(v) && selectable(v)) : [];
   const toggle = (v: Row) => setBatch((old) => {
     if (!old) return null;
@@ -826,7 +830,7 @@ export function PhoneJournal() {
     setAdding(true);
     try {
       await analysisQueue.enqueue(selectedRows.sort((a,b) => a.record.occurredAt.localeCompare(b.record.occurredAt))
-        .map((v) => ({row:v, photos:includePhotos ? v.record.photos.map((_, i) => i) : []})));
+        .map((v) => ({row:v, photos:includePhotos ? v.record.photos.map((_, i) => i) : []})), batchTarget);
       setBatch(null);
     } catch (e) { setError((e as Error).message); }
     finally { setAdding(false); }
@@ -1021,6 +1025,7 @@ export function PhoneJournal() {
                 setBatch(next);
               }}>选中当前列表待分析项</button>
               <label><input type="checkbox" checked={includePhotos} onChange={(e) => setIncludePhotos(e.target.checked)} /> 随记录发送照片给当前模型</label>
+              {batchTarget && <small>发送给 {targetLabel(batchTarget)} · {includePhotos ? selectedRows.reduce((n, v) => n + v.record.photos.length, 0) : 0} 张照片</small>}
               <button className="primary" disabled={!selectedRows.length || !!issue} onClick={() => void submitBatch()}>
                 加入队列（{selectedRows.length}）
               </button>

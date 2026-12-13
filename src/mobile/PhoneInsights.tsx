@@ -60,7 +60,7 @@ function Energy({ view, openDay }: { view: PhoneInsights; openDay: (date: string
         <strong>{amount(d?.intake, 'kcal')}</strong>
         <p>
           {d?.meals ? `${d.meals} 餐记录，${d.estimatedMeals} 餐已估算` : '当天还没有餐食记录'}
-          {d?.mealComplete ? ' · 餐食已记齐' : ''}
+          {d?.mealComplete ? ' · 已记餐食均已分析' : ''}
         </p>
         <dl>
           <div>
@@ -77,7 +77,7 @@ function Energy({ view, openDay }: { view: PhoneInsights; openDay: (date: string
           </div>
         </dl>
       </section>
-      {view.manifest.calibration && <CalibrationCard reading={view.manifest.calibration}
+      {view.manifest.calibration && <CalibrationCard reading={{...view.manifest.calibration, sampleDays:view.sampleDays}}
         activeOffset={view.manifest.calibration.activeOffsetKcal} />}
       <section className="insight-section">
         <h2>近 7 天能量</h2>

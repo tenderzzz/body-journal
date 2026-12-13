@@ -298,3 +298,12 @@ test('receiving an older library after purge cannot restore revisions or danglin
   assert.deepEqual((await mobile.app.sync())?.issues, []);
   assert.ok(!(await mobile.app.library())!.revisions.some(v => v.id === r.id));
 });
+
+test('purging a moved record retains invalidations for both dates when older remote overviews arrive', async () => {
+  const {app} = phone(a);
+  const old = await app.save({...record(),occurredAt:'2026-01-02T12:00:00+08:00'},null);
+  const moved = await app.save({...old.record,occurredAt:'2026-01-04T12:00:00+08:00'},stamp(old));
+  await app.save({...moved.record,deleted:true},stamp(moved));
+  assert.equal((await app.purgeTrash()).purgedRecords,1);
+  assert.deepEqual((await app.displayIdentity()).invalidatedDays?.sort(),['2026-01-02','2026-01-04']);
+});

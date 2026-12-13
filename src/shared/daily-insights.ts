@@ -95,5 +95,5 @@ export function buildDailyInsights(energy: EnergyReader, rules: ExerciseRules, n
     activeOffsetKcal: cal.activeCalibration?.offsetKcal ?? null,
     conclusion: cal.conclusion,
   };
-  return { months, timezone, today, civilToday, calibration };
+  return { months, timezone, today, civilToday, calibration, sampleDays: cal.sampleDays };
 }

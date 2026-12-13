@@ -65,7 +65,15 @@ try {
   const iphone = await context.newPage();
   iphone.on('pageerror', (e) => errors.push(e.message));
   let connected = false;
+  const version = JSON.parse(readFileSync('package.json','utf8')).version;
+  const build = readFileSync('ios/App/App.xcodeproj/project.pbxproj','utf8').match(/CURRENT_PROJECT_VERSION = (\d+);/)[1];
   let modelCalls = 0, releaseFirst;
+  const scans = [
+    ['项目 每100克', '能量 200 kcal', '蛋白质 10g', '碳水化合物 22g', '脂肪 8g'],
+    null,
+    ['项目 每100毫升', '能量 150 kcal', '碳水化合物 20g', '脂肪 4g'],
+    ['能量 20 kcal', '蛋白质 0g', '碳水化合物 5g', '脂肪 0g'],
+  ];
   const firstRequest = new Promise((resolve) => { releaseFirst = resolve; });
   await iphone.exposeFunction('syntheticJournal', (opts) => {
     if (opts.method === 'modelRead') return {value:opts.name === 'deepseek' ? 'synthetic-ui-test' : null};
@@ -77,7 +85,11 @@ try {
       const response = {status:200, body:'data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n'};
       return ++modelCalls === 1 ? firstRequest.then(() => response) : response;
     }
-    if (opts.method === 'identity') return { device, archive, enabled: true, folder: '测试目录' };
+    if (opts.method === 'identity') return { device, archive, enabled: true, folder: '测试目录', version, build };
+    if (opts.method === 'ocrPick') {
+      const lines = scans.shift();
+      return lines ? { observations:lines.map((text,i)=>({text,minX:0.1,topY:i*0.08,height:0.03})) } : {cancelled:true};
+    }
     if (opts.method === 'folder' && !connected) throw Error('测试设备处于离线状态');
     if (opts.method === 'pick') return { photos: [photo] };
     if (opts.method === 'preview') return { url: 'data:image/png;base64,' + fixture.png };
@@ -151,6 +163,38 @@ try {
   await mac.evaluate(() => window.health.invoke('device:sync'));
   await iphone.getByRole('button', { name: '立即同步' }).click();
   await expect(iphone.getByRole('button', { name: '立即同步' })).toBeEnabled();
+  await expect(iphone.getByText('本机 iPhone ' + version + '（构建 ' + build + '）')).toBeVisible();
+  await expect(iphone.getByText('Mac · ' + version + ' · 上次报告')).toBeVisible();
+  const peer = await mac.evaluate(async () => (await window.health.invoke('device:sync')).peerVersion);
+  expect(peer?.build).toBe(build);
+
+  const foods = iphone.locator('summary').filter({hasText:'常用食物与营养表扫描'});
+  await foods.click();
+  await iphone.getByRole('button', {name:/新增常用食物/}).click();
+  const scan = iphone.locator('.nutrition-label-card');
+  const pickLabel = scan.getByRole('button', {name:'相册选图识表'});
+  const protein = scan.getByLabel('蛋白质 (g)');
+  await scan.getByLabel('食物名称').fill('合成饮品');
+  await pickLabel.click();
+  await expect(protein).toHaveValue('10');
+  await protein.fill('11');
+  await pickLabel.click();
+  await expect(pickLabel).toBeEnabled();
+  await expect(protein).toHaveValue('11');
+  await pickLabel.click();
+  await expect(scan.getByLabel('计量单位')).toHaveValue('ml');
+  await expect(protein).toHaveValue('');
+  await scan.getByRole('button',{name:'保存常用食物'}).click();
+  await expect(scan.getByRole('alert')).toContainText('请核对能量');
+  await pickLabel.click();
+  await expect(protein).toHaveValue('0');
+  await expect(scan.getByLabel('标签计量数量')).toHaveValue('');
+  await expect(scan.getByLabel('计量单位')).toHaveValue('');
+  await scan.getByRole('button',{name:'保存常用食物'}).click();
+  await expect(scan.getByRole('alert')).toContainText('请核对标签计量数量和单位');
+  await scan.getByRole('button',{name:'取消'}).click();
+  await foods.click();
+  console.log('双端版本互认、连续重扫、取消重拍、零值与未识别字段检查通过。');
   await iphone.getByRole('button', { name: '手记', exact: true }).click();
   await expect(iphone.locator('.entry')).toHaveCount(1);
   await iphone.locator('.entry').click();

@@ -1,17 +1,18 @@
 import { heads } from '../shared/device-sync';
 import type { PhoneAnalysis } from './analysis';
 import type { PhoneJournalModel, Row } from './journal';
-import { PhoneModelNetworkError } from './models';
+import { PhoneModelNetworkError, sameTarget, TargetChanged, type AnalysisTarget } from './models';
 
 export type AnalysisJob = {
   id: string;
   version: string;
   photos: string[];
-  state: 'waiting' | 'running' | 'failed' | 'done';
+  target?: AnalysisTarget; // Missing on pre-0.9.9 jobs, which require consent before sending.
+  state: 'waiting' | 'running' | 'confirm' | 'failed' | 'done';
   message?: string;
 };
 export type AnalysisPick = { row: Row; photos: number[] };
-export const jobLabels = { waiting: '排队中', running: '分析中', failed: '需处理', done: '已完成' };
+export const jobLabels = { waiting: '排队中', running: '分析中', confirm: '待确认', failed: '需处理', done: '已完成' };
 
 export function canQueue(row: Row) {
   return !row.record.deleted && ['meal', 'training'].includes(row.record.kind) &&
@@ -37,7 +38,8 @@ export class PhoneAnalysisQueue {
   private active = false;
   private halted = false;
 
-  constructor(private phone: PhoneJournalModel, private service: Pick<PhoneAnalysis, 'analyze'>) {}
+  constructor(private phone: PhoneJournalModel, private service: Pick<PhoneAnalysis, 'analyze' | 'target'>) {}
+  target = () => this.service.target();
   snapshot = () => this.view;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -62,6 +64,8 @@ export class PhoneAnalysisQueue {
   private async restore() {
     const stored = await this.phone.analysisQueue();
     const jobs = stored.map((job): AnalysisJob => {
+      if (job.state === 'waiting' && !sameTarget(job.target, this.target()))
+        return {...job, state:'confirm', message: job.target ? new TargetChanged().message : '旧任务没有发送对象，请确认后继续。'};
       if (job.state === 'running') return {...job, state:'failed', message:'上次分析中断。可先查看记录，再决定是否重试。'};
       if (job.state === 'failed' && job.message?.includes('A TLS error caused the secure connection to fail'))
         return {...job, message:'上次与模型的安全连接失败。可直接重试这条记录，仍失败时请切换网络或检查手机代理。'};
@@ -89,11 +93,21 @@ export class PhoneAnalysisQueue {
     this.writing = write.catch(() => {});
     return write;
   }
-  async enqueue(picks: AnalysisPick[]) {
+  async confirm(job: AnalysisJob, approved: AnalysisTarget) {
+    await this.update((jobs) => {
+      if (!jobs.includes(job) || job.state === 'running' || job.state === 'done')
+        throw Error('任务已变化，请重新核对。');
+      if (!sameTarget(approved, this.target())) throw new TargetChanged();
+      return jobs.map((j) => j === job ? {...j, state:'waiting', target: approved, message: undefined} : j);
+    });
+    this.halted = false;
+    this.kick();
+  }
+  async enqueue(picks: AnalysisPick[], target = this.target()) {
     const additions = picks.map(({row, photos}): AnalysisJob => {
       if (!canQueue(row)) throw Error('请选择有效的餐食或训练记录，并先解决同步冲突。');
       if (photos.some((i) => !Number.isInteger(i) || !row.record.photos[i])) throw Error('请重新选择照片。');
-      return {id:row.record.id, version:queueVersion(row), state:'waiting',
+      return {target, id:row.record.id, version:queueVersion(row), state:'waiting',
         photos:[...new Set(photos.map((i) => row.record.photos[i].hash))]};
     });
     await this.start();
@@ -102,6 +116,7 @@ export class PhoneAnalysisQueue {
       for (const job of additions) {
         const previous = jobs.find((j) => j.id === job.id && j.version === job.version);
         if (previous && (previous.state === 'running' || previous.state === 'done')) continue;
+        if (previous && !sameTarget(previous.target, target)) throw new TargetChanged();
         if (previous?.state === 'waiting') {
           jobs[jobs.indexOf(previous)] = job;
           continue;
@@ -144,11 +159,12 @@ export class PhoneAnalysisQueue {
         const row = await this.phone.row(job.id);
         if (!row || !canQueue(row)) throw Error('记录已删除或存在冲突，请先查看记录。');
         if (queueVersion(row) !== job.version) throw Error('排队期间记录已修改，请在详情中重新加入。');
-        saved = await this.service.analyze(row, selectedPhotoIndices(job, row));
+        if (!job.target || !sameTarget(job.target, this.target())) throw new TargetChanged();
+        saved = await this.service.analyze(row, selectedPhotoIndices(job, row), job.target);
         outcome = {...job, state:'done'};
       } catch (error) {
         const message = (error as Error).message;
-        outcome = {...job, state:'failed', message};
+        outcome = {...job, state:error instanceof TargetChanged ? 'confirm' : 'failed', message};
         serviceHalt = error instanceof PhoneModelNetworkError ||
           /模型连接已失效|额度不足|余额不足|暂时受限|无法使用共享订阅额度|请先在.*配置|网络连接|offline/i.test(message);
       }

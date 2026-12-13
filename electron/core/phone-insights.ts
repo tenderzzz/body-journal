@@ -15,7 +15,8 @@ export async function publishInsights(
   files: string[],
   now = new Date(),
 ) {
-  const { months, ...info } = buildInsights(store, now);
+  // Per-day review diagnostics are local. Keep the v1 manifest readable by older phones.
+  const { months, sampleDays: _samples, ...info } = buildInsights(store, now);
   const known = new Set(files),
     hashes: Record<string, string> = {};
   for (const [month, days] of months) {
@@ -37,6 +38,7 @@ export async function publishInsights(
       old.today === info.today &&
       old.civilToday === info.civilToday &&
       old.timezone === info.timezone &&
+      JSON.stringify(old.calibration) === JSON.stringify(info.calibration) &&
       JSON.stringify(old.months) === JSON.stringify(hashes)
     )
       return;

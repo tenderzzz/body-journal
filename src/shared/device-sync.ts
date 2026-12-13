@@ -225,6 +225,7 @@ export type RecordSyncInfo = {
   eligible: boolean;
 };
 export type SyncSettings = {
+  peerVersion?: import('./device-version').VersionReport;
   archive?: string;
   device: string;
   enabled: boolean;

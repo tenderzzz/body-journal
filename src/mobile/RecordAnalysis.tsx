@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { SetEntry } from '../shared/types';
 import type { Row, PhoneJournalModel } from './journal';
 import type { PhoneAnalysis } from './analysis';
+import { targetLabel } from './models';
 import { canQueue, jobLabels, queueVersion, type AnalysisJob, type PhoneAnalysisQueue } from './analysis-queue';
 import { ingredientAmount, isDishTemplateIngredient } from '../shared/food';
 import type { HistoryResult, LibraryRevision } from '../shared/personal-library';
@@ -27,6 +28,7 @@ export function RecordAnalysis({
   const [busy, work] = useState(false),
     [message, show] = useState(''),
     [answer, reply] = useState('');
+  const target = queue.target();
   const currentJob = job?.version === queueVersion(row) ? job : undefined;
   const [photos, select] = useState(() => r.photos.flatMap((photo, i) =>
     currentJob && !currentJob.photos.includes(photo.hash) ? [] : [i]));
@@ -36,7 +38,7 @@ export function RecordAnalysis({
   const enqueue = async () => {
     work(true);
     show('');
-    try { await queue.enqueue([{row, photos}]); }
+    try { await queue.enqueue([{row, photos}], target); }
     catch (e) { show((e as Error).message); }
     finally { work(false); }
   };
@@ -209,6 +211,8 @@ export function RecordAnalysis({
               ))}
             </div>
           )}
+          {!activeJob && <small>发送给 {targetLabel(target)} · {photos.length} 张照片</small>}
+          {currentJob?.state === 'confirm' && <p>请在手记的「分析队列」确认发送对象或移除任务。</p>}
           <button className="primary" disabled={!!activeJob || !canQueue(row)} onClick={() => void enqueue()}>
             {activeJob ? jobLabels[job.state] : currentJob?.state === 'failed' ? '重试分析' :
               a?.engine === 'local' && a.ingredients?.some(isDishTemplateIngredient) ? '按本餐情况分析' : '分析这条记录'}
@@ -227,7 +231,7 @@ export function RecordAnalysis({
                   void action(async () => {
                     const added = await service.followup(row, answer);
                     reply('');
-                    try { await queue.enqueue([{row:added, photos}]); }
+                    try { await queue.enqueue([{row:added, photos}], target); }
                     catch (e) { show('补充已保存。' + (e as Error).message); }
                     return added;
                   })

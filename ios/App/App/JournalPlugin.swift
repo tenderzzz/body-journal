@@ -46,6 +46,8 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
     var info: [String: Any] = ["device": device!, "enabled": try db.get("enabled") == "true"]
     info["archive"] = try db.get("archive")
     info["folder"] = try db.get("folderName")
+    info["version"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+    info["build"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")
     return info
   }
   private func keyQuery(_ archive: String) -> [String: Any] {
@@ -142,7 +144,7 @@ final class JournalPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate
       case "identity": return try identity(db)
       case "personalBackup": try db.backupPersonal(); return [:]
       case "personalGet", "personalSet":
-        guard let name = call.getString("name"), ["library", "libraryHash", "migration", "migrationCursor", "attempts", "lastSync", "analysisQueue", "personalFoods", "purgedRecords"].contains(name) else { throw JournalFailure("历史档案项目无效。") }
+        guard let name = call.getString("name"), ["library", "libraryHash", "migration", "migrationCursor", "attempts", "lastSync", "deviceVersions", "invalidatedDays", "analysisQueue", "personalFoods", "purgedRecords"].contains(name) else { throw JournalFailure("历史档案项目无效。") }
         if method == "personalGet" { return ["doc": (try db.get(name) as Any?) ?? NSNull()] }
         guard let value = call.getString("doc") else { throw JournalFailure("历史内容缺失。") }
         try db.set(name, value)

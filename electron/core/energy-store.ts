@@ -4,7 +4,7 @@ import {z} from 'zod';
 import type {HealthStore} from './store';
 import type {DailyEnergyInput,EnergyProfile,EnergyTarget,GoalProposal,EnergyReview,EnergyView,EnergyGoal,StepReference,ActivityLevel,EnergyBaselineAnchor,EnergyTrendWeek,DailyEnergyEstimate,EnergyOverview} from '../../src/shared/types';
 import {journalDay as localDay,calendarDay,DAY_POLICY_VERSION} from '../../src/shared/dates';
-import {addDays,dateDistance,indexEnergyRecords,estimateDay,initialEnergySuggestion,refs,sameRefs,ENERGY_MODEL_VERSION,ENERGY_RECORD_POLICY_VERSION,isEnergyActivityRecord,ACTIVITY_LEVELS,ASSUMED_REFERENCE_STEPS,stepDay,isJournalActivityRecord} from '../../src/shared/energy';
+import {addDays,coverageOf,dateDistance,indexEnergyRecords,estimateDay,initialEnergySuggestion,refs,sameRefs,ENERGY_MODEL_VERSION,ENERGY_RECORD_POLICY_VERSION,isEnergyActivityRecord,ACTIVITY_LEVELS,ASSUMED_REFERENCE_STEPS,stepDay,isJournalActivityRecord} from '../../src/shared/energy';
 import {daySchema,energyDayInput,energyStepsInput,energyProfileInput,energyTargetInput,energyBackupSchema,energyGoalSchema} from './energy-validation';
 const TABLES={profiles:'energy_profiles',targets:'energy_targets',days:'energy_days',proposals:'energy_proposals'} as const;
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -60,8 +60,10 @@ export class EnergyStore extends EnergyReader{
     if(p.timezone!==zone)throw new Error('档案时区已变化，请重新打开步数记录。');
     if(p.date>calendarDay(now.toISOString(),zone))throw new Error('请选择今天或之前的日期。');
     const read=this.read(),estimate=this.day(p.date,read),previous=read.inputs.get(p.date);
-    return this.saveDay({...previous,date:p.date,steps:p.steps,stepsScope:'all',stepCoverage:p.coverage??(p.date<calendarDay(now.toISOString(),zone)?'full':'partial'),
-      walkingKm:undefined,stepSourceId:undefined,mealComplete:p.date<=this.today(now)&&estimate.mealConfirmed,activityComplete:p.date<=this.today(now)&&estimate.activityConfirmed},now);
+    const autoCoverage=coverageOf(previous)==='auto';
+    return this.saveDay({...previous,autoCoverage,date:p.date,steps:p.steps,stepsScope:'all',stepCoverage:p.coverage??(p.date<calendarDay(now.toISOString(),zone)?'full':'partial'),
+      walkingKm:undefined,stepSourceId:undefined,mealComplete:autoCoverage?p.date<=this.today(now)&&estimate.mealConfirmed:previous!.mealComplete,
+      activityComplete:autoCoverage?p.date<=this.today(now)&&estimate.activityConfirmed:previous!.activityComplete},now);
   }
   saveDay(value:unknown,now=new Date()){
     const p=energyDayInput.parse(value),zone=this.host.getSettings().timezone;
@@ -73,7 +75,7 @@ export class EnergyStore extends EnergyReader{
     if(p.stepSourceId&&!stepRecords.some(r=>r.id===p.stepSourceId&&r.analysis?.dailyActivity))throw new Error('步数来源不存在或日期不一致，请重新选择');
     if(p.excludedWorkoutIds?.some(id=>!records.some(r=>r.id===id&&isEnergyActivityRecord(r))))throw new Error('待排除训练不存在或日期不一致');
     if(p.distinctWorkoutPairs?.flat().some(id=>!records.some(r=>r.id===id&&isEnergyActivityRecord(r))))throw new Error('要核对的训练不存在或日期不一致');
-    const input:DailyEnergyInput={...p,timezone:zone,dayPolicy:DAY_POLICY_VERSION,stepSources:refs(stepRecords.filter(r=>!!r.analysis?.dailyActivity)),mealSources:refs(records.filter(r=>r.kind==='meal')),activitySources:refs(records.filter(isJournalActivityRecord)),updatedAt:now.toISOString()};
+    const input:DailyEnergyInput={...p,autoCoverage:p.autoCoverage??(p.mealComplete&&p.activityComplete),timezone:zone,dayPolicy:DAY_POLICY_VERSION,stepSources:refs(stepRecords.filter(r=>!!r.analysis?.dailyActivity)),mealSources:refs(records.filter(r=>r.kind==='meal')),activitySources:refs(records.filter(isJournalActivityRecord)),updatedAt:now.toISOString()};
     this.put('days',`${zone}:${p.date}`,input);this.invalidate();return input;
   }
   saveTarget(value:unknown,now=new Date()){

@@ -8,7 +8,8 @@ import {
 } from '../shared/personal-library';
 import { registerPlugin } from '@capacitor/core';
 import { receiveInsights, type PhoneInsights } from '../shared/phone-insights';
-import { calendarDay } from '../shared/dates';
+import { calendarDay, journalDay } from '../shared/dates';
+import { exchangeVersions, type DeviceVersions } from '../shared/device-version';
 import {
   addOperation,
   appendLocal,
@@ -55,7 +56,9 @@ export function stepsForDay(rows: Row[], day: string, excluding?: string) {
       calendarDay(record.occurredAt, record.timezone) === day,
   );
 }
-export type PhoneIdentity = Pick<SyncSettings, 'archive' | 'enabled' | 'device' | 'folder'>;
+export type PhoneIdentity = Pick<SyncSettings, 'archive' | 'enabled' | 'device' | 'folder' | 'peerVersion'> & {
+  version?: string; build?: string; incomplete?: boolean; invalidatedDays?: string[];
+};
 export interface JournalBridge {
   request<T>(args: Record<string, unknown>): Promise<T>;
 }
@@ -116,6 +119,19 @@ export class PhoneJournalModel implements ReplicaStore {
   }
   identity() {
     return this.call<PhoneIdentity>('identity');
+  }
+  async displayIdentity(): Promise<PhoneIdentity> {
+    const [id, versions, sync, invalidated] = await Promise.all([
+      this.identity(), this.getPersonal<DeviceVersions>('deviceVersions'),
+      this.getPersonal<{ incomplete?: boolean }>('lastSync'),
+      this.getPersonal<string[]>('invalidatedDays'),
+    ]);
+    return {
+      ...id,
+      peerVersion: versions?.peer?.archive === id.archive ? versions?.peer : undefined,
+      incomplete: sync?.incomplete,
+      invalidatedDays: invalidated ?? [],
+    };
   }
   async rows(): Promise<Row[]> {
     return (await this.call<{ rows: string[] }>('rows')).rows.map((s) => JSON.parse(s));
@@ -512,6 +528,8 @@ export class PhoneJournalModel implements ReplicaStore {
         const id = await this.identity();
 
         if (!id.enabled || !id.archive) return this.report;
+        // Being offline does not make an already migrated local history incomplete.
+        let incomplete = (await this.getPersonal<{incomplete?:boolean}>('lastSync'))?.incomplete ?? false;
         const command = <T>(name: string, args: Record<string, unknown> = {}) =>
           this.call<T>('folder', { args: { command: name, ...args } });
         const folder: ExchangeFolder = {
@@ -562,7 +580,19 @@ export class PhoneJournalModel implements ReplicaStore {
             files,
             await this.purgedRecords(),
           );
+          incomplete = !!this.report.waiting || !!this.report.issues.length;
           this.report.changed += removed;
+          if (id.version) {
+            try {
+              const prior = await this.getPersonal<DeviceVersions>('deviceVersions') ?? {};
+              const versions = await exchangeVersions(
+                {archive:id.archive, device:id.device, platform:'iphone', version:id.version, build:id.build},
+                folder, files, prior,
+              );
+              if (prior.sent !== versions.sent || prior.peer !== versions.peer)
+                await this.setPersonal('deviceVersions', versions);
+            } catch { this.report.issues.push('设备版本信息等待同步。'); }
+          }
           if (viewError) this.report.issues.push(viewError);
           try {
             await this.personalSync({ archive: id.archive, device: id.device }, folder, files);
@@ -580,6 +610,7 @@ export class PhoneJournalModel implements ReplicaStore {
           };
         }
         await this.setPersonal('lastSync', {
+          incomplete,
           phase: this.report?.issues.length ? '等待同步重试' : '本次同步已完成',
           at: new Date().toISOString(),
           issues: this.report?.issues ?? [],
@@ -609,9 +640,22 @@ export class PhoneJournalModel implements ReplicaStore {
       },
     };
   }
-  private async removePurgedRows(ids: string[], discarded: Set<string>) {
-    if (ids.length) await this.call('deleteRows', { ids });
+  private async removePurgedRows(removed: Row[], discarded: Set<string>) {
     const library = await this.library();
+    if (removed.length) {
+      // Save only affected day keys before dropping the last local copy of an operation.
+      // A delayed pre-purge overview must not repopulate those days during migration.
+      const days = new Set(await this.getPersonal<string[]>('invalidatedDays') ?? []);
+      for (const row of removed) {
+        const zone = library?.timezone ?? row.record.timezone;
+        for (const r of [row.record, ...(row.replica?.ops.map(op => op.record) ?? [])]) {
+          days.add(journalDay(r.occurredAt, zone));
+          days.add(calendarDay(r.occurredAt, zone));
+        }
+      }
+      await this.setPersonal('invalidatedDays', [...days]);
+      await this.call('deleteRows', { ids: removed.map(row => row.record.id) });
+    }
     if (library) {
       const retained = withoutPurgedHistory(library, discarded);
       if (library !== retained) {
@@ -647,7 +691,7 @@ export class PhoneJournalModel implements ReplicaStore {
       const retained = rows.filter(r => !deleted.has(r.record.id));
       for (const r of retained) discarded.delete(r.record.id);
       // Reconcile cached manifests on every sync, including an interrupted delete.
-      await this.removePurgedRows(ids, discarded);
+      await this.removePurgedRows(targets, discarded);
       if (ids.length) {
         const unused = new Set(targets.flatMap(r => this.photoHashes(r)));
         for (const r of retained) for (const hash of this.photoHashes(r)) unused.delete(hash);
@@ -772,7 +816,7 @@ export class PhoneJournalModel implements ReplicaStore {
       if (ids.length > 0) {
         const { merged } = mergePurgedRecords(await this.purgedRecords(), incoming);
         await this.setPersonal('purgedRecords', merged);
-        await this.removePurgedRows(ids, new Set(ids));
+        await this.removePurgedRows(usage.trashRows, new Set(ids));
       }
       let freedPhotoBytes = 0;
       if (usage.orphanFiles.length > 0) {

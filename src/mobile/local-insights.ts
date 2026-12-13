@@ -9,12 +9,15 @@ import type { PhoneIdentity, Row } from './journal';
 
 export function localInsights(
   rows: Row[],
-  lib: PersonalLibrary | null,
+  lib: Pick<PersonalLibrary, 'timezone' | 'energy' | 'rules'> | null,
   cache: PhoneInsights | null,
   id: PhoneIdentity,
   now = new Date(),
 ): PhoneInsights | null {
-  if (!lib && !rows.some((r) => r.record.detail)) return cache;
+  const { incomplete = false, invalidatedDays: invalidated = [] } = id;
+  if (cache && cache.manifest.archive !== (id.archive ?? id.device)) cache = null;
+  if (!lib && !invalidated.length && !rows.some((r) => r.record.detail || r.record.deleted || (r.replica?.ops.length ?? 0) > 1)) return cache;
+  const partial = !lib || incomplete;
   const zone =
     lib?.timezone ?? cache?.manifest.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const records = rows.map((r) => healthRecord(r.record)).filter((r) => !r.deleted);
@@ -35,18 +38,25 @@ export function localInsights(
   );
   const built = buildDailyInsights(energy, lib?.rules ?? EMPTY_RULES, now);
   const local = [...built.months.values()].flat();
-  const days = new Map(cache?.days.map((d) => [d.date, d]));
-  const affected = new Set(
-    rows
-      .filter((r) => r.record.detail)
-      .flatMap((r) => [journalDay(r.record.occurredAt, zone), calendarDay(r.record.occurredAt, zone)]),
-  );
-  for (const day of local) {
-    if (lib || !days.has(day.date) || affected.has(day.date)) days.set(day.date, day);
+  // A complete local history is authoritative, including dates that no longer exist.
+  const days = new Map(partial ? cache?.days.map((d) => [d.date, d]) : []);
+  if (partial && days.size) {
+    const invalidate = (at: string) => {
+      days.delete(journalDay(at, zone));
+      days.delete(calendarDay(at, zone));
+    };
+    for (const date of invalidated) days.delete(date);
+    for (const {record, replica} of rows) {
+      if (!record.detail && !record.deleted && (replica?.ops.length ?? 0) <= 1) continue;
+      invalidate(record.occurredAt);
+      for (const op of replica?.ops ?? []) invalidate(op.record.occurredAt);
+    }
   }
+  for (const day of local) if (!days.has(day.date)) days.set(day.date, day);
   return {
     local: true,
-    partial: !lib && !!cache,
+    sampleDays: partial ? undefined : built.sampleDays,
+    partial: partial && !!cache,
     manifest: {
       version: 1,
       archive: id.archive ?? id.device,
@@ -56,7 +66,7 @@ export function localInsights(
       civilToday: built.civilToday,
       updated: now.toISOString(),
       months: {},
-      calibration: lib ? built.calibration : cache?.manifest.calibration,
+      calibration: partial ? undefined : built.calibration,
     },
     days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)),
   };

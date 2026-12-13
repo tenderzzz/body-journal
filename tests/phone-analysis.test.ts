@@ -8,13 +8,15 @@ import { PhoneJournalModel, stamp, type JournalBridge } from '../src/mobile/jour
 import { PhoneAnalysis, healthRecord } from '../src/mobile/analysis';
 import { PhoneAnalysisQueue } from '../src/mobile/analysis-queue';
 import { normalizeTemplateIngredient, pickQuickMeal, materializePicks } from '../src/shared/quick-meals';
+import { exchangeVersions } from '../src/shared/device-version';
+import { addDays } from '../src/shared/energy';
+import { EMPTY_RULES } from '../src/shared/exercises';
 import { localInsights } from '../src/mobile/local-insights';
 import { detailOf } from '../src/shared/record-detail';
 import { heads, type PhoneRecord } from '../src/shared/device-sync';
 import { HealthStore } from '../electron/core/store';
 import { FoodCatalog } from '../electron/core/nutrition';
-import type { MobileModels } from '../src/mobile/models';
-import { PhoneModelNetworkError } from '../src/mobile/models';
+import { MobileModels, PhoneModelNetworkError, TargetChanged } from '../src/mobile/models';
 import { exchange } from '../src/shared/device-exchange';
 import { migrationPreview, confirmMigration, PersonalSync } from '../electron/core/personal-library';
 import { pullLibrary, validateLibrary } from '../src/shared/personal-library';
@@ -125,13 +127,14 @@ test('quick dish refinement retries the same saved meal with its note and select
     assert.equal((await phone.rows()).length, 1);
   }
 });
+const target = () => ({ provider: 'deepseek' as const, model: 'deepseek-flash', account: 'fixture' });
 test('phone queue accepts more work while running, deduplicates, isolates failure and respects edits', async () => {
   const { phone } = rig(randomUUID());
   const rows = await Promise.all(['甲', '乙', '丙', '丁'].map((s) => phone.save(record(s), null)));
   const calls: string[] = [];
   let release!: () => void;
   const gate = new Promise<void>((done) => { release = done; });
-  const queue = new PhoneAnalysisQueue(phone, { async analyze(row, photos) {
+  const queue = new PhoneAnalysisQueue(phone, { target, async analyze(row, photos) {
     calls.push(row.record.text); assert.deepEqual(photos, []);
     if (row.record.text === '甲') await gate;
     if (row.record.text === '乙') throw Error('模拟服务错误');
@@ -156,7 +159,7 @@ test('a failed model connection holds the next meal and retry retains the select
   r.photos = ['1','2'].map(id => ({ hash:id.repeat(64), bytes:100, mime:'image/jpeg' }));
   const first = await phone.save(r, null), second = await phone.save(record(), null);
   let connected = false;
-  const queue = new PhoneAnalysisQueue(phone, { async analyze(row, photos) {
+  const queue = new PhoneAnalysisQueue(phone, { target, async analyze(row, photos) {
     if (row.record.id === first.record.id) assert.deepEqual(photos,[1]);
     if (!connected) throw new PhoneModelNetworkError('安全连接失败');
     return row;
@@ -193,12 +196,12 @@ test('refining a quick meal respects an adjusted serving, a later manual edit an
 test('reopening a phone queue resumes waiting work and leaves an interrupted request for explicit retry', async () => {
   const { phone } = rig(randomUUID());
   const a = await phone.save(record('甲'), null), b = await phone.save(record('乙'), null);
-  const first = new PhoneAnalysisQueue(phone, {async analyze(row) { return row; }});
+  const first = new PhoneAnalysisQueue(phone, { target, async analyze(row) { return row; }});
   await first.enqueue([{row:a,photos:[]},{row:b,photos:[]}]);
   const jobs = first.snapshot().jobs.map((j, i) => i === 0 ? {...j, state:'running' as const} : j);
   await phone.saveAnalysisQueue(jobs);
   const calls: string[] = [];
-  const reopened = new PhoneAnalysisQueue(phone, { async analyze(row) { calls.push(row.record.text); return row; } });
+  const reopened = new PhoneAnalysisQueue(phone, { target, async analyze(row) { calls.push(row.record.text); return row; } });
   reopened.setActive(true);
   await reopened.start();
   await reopened.whenIdle();
@@ -471,4 +474,166 @@ test('in-place completion of a streaming reply during publication is sent even w
   assert.ok(!(await sync.exchange(id, folder, await folder.list())));
   const current = await pullLibrary(id.archive, folder, await folder.list());
   assert.equal(JSON.parse(current!.text).messages[0].text, '回复已生成');
+});
+
+test('a restored queue cannot send text or selected images to a different service without consent', async () => {
+  const { phone } = rig(randomUUID());
+  const r = record('合成午餐');
+  r.photos = ['1','2'].map(id => ({hash:id.repeat(64), bytes:100, mime:'image/jpeg'}));
+  const row = await phone.save(r, null);
+  const requests: Record<string, unknown>[] = [];
+  const models = new MobileModels({ async call<T>(method: string, args: Record<string, unknown> = {}) {
+    if (method === 'modelRead') return {value:'fixture-secret'} as T;
+    assert.equal(method, 'modelFetch');
+    requests.push(args);
+    const chunk = {candidates:[{content:{parts:[{text:JSON.stringify(output)}]},finishReason:'STOP'}]};
+    return {status:200, body:'data: ' + JSON.stringify(chunk) + '\n\n'} as T;
+  }});
+  const prefs: ReturnType<MobileModels['settings']> = {
+    provider:'deepseek', model:'', geminiModel:'gemini-flash-latest', models:[], geminiModels:[], usage:{}, tests:{},
+  };
+  models.settings = () => prefs;
+  models.configure = patch => { Object.assign(prefs,patch); };
+  const service = new PhoneAnalysis(phone,models);
+  const offline = new PhoneAnalysisQueue(phone, service);
+  await offline.enqueue([{row, photos:[1]}]);
+  assert.doesNotMatch(JSON.stringify(await phone.analysisQueue()), /fixture-secret|合成午餐/);
+  models.configure({provider:'gemini'});
+  const reopened = new PhoneAnalysisQueue(phone,service);
+  reopened.setActive(true);
+  await reopened.start();
+  await reopened.whenIdle();
+  const job = reopened.snapshot().jobs[0];
+  assert.equal(job.state,'confirm');
+  await assert.rejects(reopened.enqueue([{row,photos:[1]}]), TargetChanged);
+  const stale = models.target();
+  models.configure({geminiModel:'gemini-flash-other'});
+  await assert.rejects(reopened.confirm(job,stale),TargetChanged);
+  assert.equal(requests.length,0);
+  await reopened.confirm(job,models.target());
+  await reopened.whenIdle();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].route,'gemini');
+  assert.equal(requests[0].model,'gemini-flash-other');
+  assert.match(String(requests[0].body),/合成午餐/);
+  assert.equal(String(requests[0].body).match(/fixture/g)?.length,1);
+  assert.equal(reopened.snapshot().jobs[0].state,'done');
+});
+
+test('pre-upgrade jobs, account changes and retries keep their photo choices and require approval', async () => {
+  const {phone} = rig(randomUUID());
+  const r = record('文字即可');
+  r.photos = [{hash:'1'.repeat(64), bytes:100, mime:'image/jpeg'}];
+  const row = await phone.save(r,null);
+  let current = target();
+  const calls: number[][] = [];
+  const service = {target:()=>current, async analyze(saved:typeof row, photos:number[]) {
+    calls.push(photos);
+    if (calls.length === 1) throw Error('模拟分析失败');
+    return saved;
+  }};
+  const offline = new PhoneAnalysisQueue(phone, service);
+  await offline.enqueue([{row,photos:[]}]);
+  await phone.saveAnalysisQueue(offline.snapshot().jobs.map(({target:_, ...old})=>old));
+  const reopened = new PhoneAnalysisQueue(phone,service);
+  reopened.setActive(true);
+  await reopened.start();
+  await reopened.whenIdle();
+  assert.equal(reopened.snapshot().jobs[0].state,'confirm');
+  assert.equal(calls.length,0);
+  await reopened.confirm(reopened.snapshot().jobs[0],current);
+  await reopened.whenIdle();
+  assert.equal(reopened.snapshot().jobs[0].state,'failed');
+  current = {...current,account:'new-account'};
+  await assert.rejects(reopened.enqueue([{row,photos:[]}]),TargetChanged);
+  assert.equal(calls.length,1);
+  await reopened.confirm(reopened.snapshot().jobs[0],current);
+  await reopened.whenIdle();
+  assert.deepEqual(calls,[[],[]]);
+});
+
+test('model transport checks the credential generation after reading a key and before a TLS retry', async () => {
+  for (const phase of ['replace','read','retry']) {
+    let calls = 0;
+    const models = new MobileModels({async call<T>(method:string) {
+      if (method === 'modelWrite') return {} as T;
+      if (method === 'modelRead') {
+        if (phase === 'read') await models.key('replacement');
+        return {value:'fake'} as T;
+      }
+      assert.equal(method,'modelFetch');
+      calls++;
+      models.configure({provider:'gemini'});
+      throw Object.assign(Error('unsent'),{code:'MODEL_TLS_UNSENT'});
+    }});
+    const prefs: ReturnType<MobileModels['settings']> = {
+      provider:'deepseek',model:'',geminiModel:'',models:[],geminiModels:[],usage:{},tests:{},
+    };
+    models.settings=()=>prefs;
+    models.configure=patch=>{Object.assign(prefs,patch);};
+    const expected = models.target();
+    if (phase==='replace') await models.key('replacement');
+    await assert.rejects(models.infer('测试','不外发',[],expected),TargetChanged);
+    assert.equal(calls,phase==='retry'?1:0);
+    assert.doesNotMatch(JSON.stringify(prefs),/replacement/);
+  }
+});
+
+test('complete history drops obsolete cached days even outside 90 days, with edits, moves and restores', async () => {
+  const {phone,archive,device} = rig(randomUUID());
+  const id = {archive,device,enabled:true};
+  const lib = {timezone:'Asia/Shanghai',rules:EMPTY_RULES,energy:{profiles:[],targets:[],days:[],proposals:[]}};
+  const date = '2026-11-30';
+  const time = new Date(date+'T14:00:00+08:00');
+  const dates = [20,89,90,120].map(n=>addDays(date,-n));
+  const rows = await Promise.all(dates.map(d=>phone.save({
+    ...record('合成体重','body'), occurredAt:d+'T08:00:00+08:00',body:{weightKg:71},
+  },null)));
+  const cache = localInsights(rows,lib,null,id,time)!;
+  const value = (view:typeof cache, day:string)=>view.days.find(v=>v.date===day)?.weight ?? null;
+  for (const d of dates) assert.equal(value(cache,d),71);
+  const removed = await Promise.all(rows.map(row=>phone.save({...row.record,deleted:true},stamp(row))));
+  const deleted = localInsights(removed,lib,cache,id,time)!;
+  const purged = localInsights([],lib,cache,id,time)!;
+  for (const d of dates) {
+    assert.equal(value(deleted,d),null);
+    assert.equal(value(purged,d),null);
+  }
+  const restored = await phone.save({...removed[3].record,deleted:false},stamp(removed[3]));
+  assert.equal(value(localInsights([restored],lib,cache,id,time)!,dates[3]),71);
+  const movedDate = addDays(date,-121);
+  const moved = await phone.save({...restored.record,occurredAt:movedDate+'T08:00:00+08:00'},stamp(restored));
+  for (const archiveData of [lib,null]) {
+    const partial = localInsights([moved],archiveData,cache,{...id,incomplete:true},time)!;
+    assert.equal(value(partial,dates[3]),null);
+    assert.equal(value(partial,movedDate),71);
+    assert.equal(value(partial,dates[2]),71);
+    const empty = localInsights([],archiveData,cache,{...id,incomplete:true,invalidatedDays:[dates[3]]},time)!;
+    assert.equal(value(empty,dates[3]),null);
+    assert.equal(value(empty,dates[2]),71);
+  }
+  const other = await phone.save({...restored.record,id:randomUUID(),body:{weightKg:72}},null);
+  assert.equal(value(localInsights([other,moved],lib,cache,id,time)!,dates[3]),72);
+});
+
+test('encrypted sync reports the latest peer build, ignores other archives and tolerates missing peer files', async () => {
+  const {folder,files}=remote(), archive=randomUUID();
+  const mac = {archive,device:randomUUID(),platform:'mac' as const, version:'0.9.9'};
+  const mobile = {archive,device:randomUUID(),platform:'iphone' as const,version:'0.9.9',build:'14'};
+  const first=await exchangeVersions(mac,folder,[],{},now);
+  assert.equal(first.peer,undefined);
+  const phone=await exchangeVersions(mobile,folder,await folder.list(),{},now);
+  assert.deepEqual(phone.peer,first.sent);
+  const second=await exchangeVersions(mac,folder,await folder.list(),first,now);
+  assert.equal(second.peer?.build,'14');
+  assert.equal(second.sent,first.sent);
+  const names=await folder.list();
+  files.delete('build-'+mobile.device);
+  assert.deepEqual((await exchangeVersions(mac,folder,names,second,now)).peer,second.peer);
+  files.set('build-'+mobile.device,JSON.stringify({...phone.sent,archive:randomUUID()}));
+  assert.equal((await exchangeVersions(mac,folder,names,first,now)).peer,undefined);
+  const next=await exchangeVersions({...mobile,build:'15'},folder,names,phone,new Date(+now+1000));
+  assert.equal(next.sent?.build,'15');
+  files.set('build-'+mobile.device,JSON.stringify(phone.sent));
+  assert.equal((await exchangeVersions(mac,folder,names,{peer:next.sent},now)).peer?.build,'15');
 });

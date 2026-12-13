@@ -34,6 +34,7 @@ type Preference = {
   geminiModels: string[];
   usage: Partial<Record<Provider, { calls: number; input: number; output: number }>>;
   tests: Partial<Record<Provider, string>>;
+  accounts?: Partial<Record<Provider, string>>;
 };
 const settingsKey = 'bodyjournal.model.preferences.v1';
 const modelHosts: Record<string, string> = {
@@ -41,6 +42,18 @@ const modelHosts: Record<string, string> = {
   deepseek: 'api.deepseek.com', gemini: 'generativelanguage.googleapis.com', geminiModels: 'generativelanguage.googleapis.com',
 };
 export class PhoneModelNetworkError extends Error {}
+
+export type AnalysisTarget = { provider: Provider; model: string; account: string };
+export function targetLabel(t: AnalysisTarget) {
+  const name = { chatgpt: 'ChatGPT', deepseek: 'DeepSeek', gemini: 'Gemini' }[t.provider];
+  return name + (t.model ? ' · ' + t.model : '（未选择模型）');
+}
+export function sameTarget(a: AnalysisTarget | undefined, b: AnalysisTarget) {
+  return !!a && a.provider === b.provider && a.model === b.model && a.account === b.account;
+}
+export class TargetChanged extends Error {
+  constructor() { super('服务、账号或模型已变化，请在分析队列确认发送对象。'); }
+}
 
 function networkFailure(error: unknown, route: string) {
   const code = (error as { code?: string } | null)?.code;
@@ -70,6 +83,34 @@ export class MobileModels {
   configure(update: Partial<Preference>) {
     localStorage.setItem(settingsKey, JSON.stringify({ ...this.settings(), ...update }));
   }
+  private changing = new Set<Provider>();
+  // Persist only a random keychain-generation identifier, never a token or account name.
+  private rotate(provider: Provider) {
+    const id = newDeviceUUID();
+    this.configure({ accounts: { ...this.settings().accounts, [provider]: id } });
+    return id;
+  }
+  target(): AnalysisTarget {
+    const { provider, model, geminiModel, accounts } = this.settings();
+    return {
+      provider,
+      model: provider === 'chatgpt' ? model : provider === 'gemini' ? geminiModel || 'gemini-flash-latest' : 'deepseek-flash',
+      account: accounts?.[provider] ?? this.rotate(provider),
+    };
+  }
+  private check(target: AnalysisTarget) {
+    if (this.changing.has(target.provider) || !sameTarget(target, this.target())) throw new TargetChanged();
+  }
+  private async replaceCredential(provider: Provider, value: string) {
+    if (this.changing.has(provider)) throw Error('账号正在更新，请稍后再试。');
+    this.changing.add(provider);
+    try {
+      this.rotate(provider);
+      await this.write(provider === 'chatgpt' ? 'registration' : provider, value);
+    } finally {
+      this.changing.delete(provider);
+    }
+  }
   private async read(name: string) {
     return (await this.phone.call<{ value: string | null }>('modelRead', { name })).value;
   }
@@ -89,20 +130,23 @@ export class MobileModels {
     };
   }
   async key(value: string, provider: 'deepseek' | 'gemini' = 'deepseek') {
-    await this.write(provider, value.trim());
+    await this.replaceCredential(provider, value.trim());
     if (provider === 'gemini' && value.trim()) {
       await this.geminiModels().catch(() => {});
     }
   }
   async disconnect() {
-    await this.write('registration', '');
+    await this.replaceCredential('chatgpt', '');
     this.configure({ models: [], model: '', tests: { ...this.settings().tests, chatgpt: undefined } });
   }
-  private async request(route: string, body?: string, bearer?: string, model?: string) {
+  private async request(route: string, body?: string, bearer?: string, model?: string, target?: AnalysisTarget) {
     const args = { route, body, bearer, ...(model ? { model } : {}) };
-    const send = (freshConnection: boolean) => this.phone.call<{ status: number; body: string }>(
-      'modelFetch', freshConnection ? { ...args, freshConnection: true } : args,
-    );
+    const send = (freshConnection: boolean) => {
+      if (target) this.check(target);
+      return this.phone.call<{ status: number; body: string }>(
+        'modelFetch', freshConnection ? { ...args, freshConnection: true } : args,
+      );
+    };
     try {
       const reply = await send(false).catch(async (error: unknown) => {
         if ((error as { code?: string } | null)?.code !== 'MODEL_TLS_UNSENT') throw error;
@@ -219,8 +263,8 @@ export class MobileModels {
       throw Error('登录身份或有效期校验失败。');
     if (!t.scope?.split(' ').includes(direct))
       throw Error('账号没有授权订阅额度，请在 ChatGPT 授权页检查权限。');
-    await this.write(
-      'registration',
+    await this.replaceCredential(
+      'chatgpt',
       JSON.stringify({
         client,
         sub: p.sub,
@@ -232,20 +276,23 @@ export class MobileModels {
     );
     await this.models();
   }
-  private refreshing?: Promise<string>;
+  private refreshing?: { generation?: string; request: Promise<string> };
   private async access(): Promise<string> {
+    const generation = this.settings().accounts?.chatgpt;
     const r = await this.registration();
+    if (this.changing.has('chatgpt') || generation !== this.settings().accounts?.chatgpt) throw new TargetChanged();
     if (!r?.scope.split(' ').includes(direct))
       throw Error('请在「同步 → 手机分析」登录 ChatGPT 并允许使用订阅额度。');
     if (r.expires > Date.now() + 60000) return r.access;
     if (!r.refresh) throw Error('请重新登录 ChatGPT。');
-    if (!this.refreshing)
-      this.refreshing = (async () => {
+    if (!this.refreshing || this.refreshing.generation !== generation) {
+      const request = (async () => {
         const t = await this.token({
           grant_type: 'refresh_token',
           client_id: r.client,
           refresh_token: r.refresh!,
         });
+        if (this.changing.has('chatgpt') || generation !== this.settings().accounts?.chatgpt) throw new TargetChanged();
         const scope = t.scope ?? r.scope;
         await this.write(
           'registration',
@@ -260,9 +307,11 @@ export class MobileModels {
         if (!scope.split(' ').includes(direct)) throw Error('订阅额度授权已失效，请重新登录。');
         return t.access_token;
       })().finally(() => {
-        this.refreshing = undefined;
+        if (this.refreshing?.request === request) this.refreshing = undefined;
       });
-    return this.refreshing;
+      this.refreshing = {generation, request};
+    }
+    return this.refreshing.request;
   }
   async models() {
     const r = await this.request('models', undefined, await this.access());
@@ -276,21 +325,22 @@ export class MobileModels {
     const prior = this.settings().model;
     this.configure({ models, model: models.includes(prior) ? prior : models[0] });
   }
-  async geminiModels() {
+  async geminiModels(discoverOnly = false) {
     const bearer = await this.read('gemini');
     if (!bearer) throw Error('请先在手机分析设置填写自己的 Gemini API 密钥。');
     const r = await this.request('geminiModels', undefined, bearer);
     const list = await parseGeminiModelsResponse(r);
     if (!list.length) throw Error('此密钥下暂时没有可用模型。');
+    if (discoverOnly) return list;
     const prior = this.settings().geminiModel;
     this.configure({ geminiModels: list, geminiModel: list.includes(prior) ? prior : list[0] });
     return list;
   }
-  async infer(instructions: string, text: string, images: string[]) {
-    const { provider, model: selected, geminiModel } = this.settings(),
+  async infer(instructions: string, text: string, images: string[], target = this.target()) {
+    this.check(target);
+    const { provider, model } = target,
       open = provider === 'chatgpt',
       isGemini = provider === 'gemini';
-    const model = open ? selected : isGemini ? geminiModel || 'gemini-flash-latest' : 'deepseek-flash';
     if (!model) throw Error('请先在「同步 → 手机分析」选择账号可用的模型。');
     const bearer = open ? await this.access() : await this.read(isGemini ? 'gemini' : 'deepseek');
     if (!bearer)
@@ -340,17 +390,19 @@ export class MobileModels {
       JSON.stringify(body),
       bearer,
       isGemini ? activeModel : undefined,
+      target,
     );
     if (isGemini && !r.ok && (r.status === 404 || r.status === 429)) {
       const firstErr = await r.clone().text().catch(() => '');
       if (r.status === 404 || /limit:\s*0\b/i.test(firstErr)) {
-        const discovered = await this.geminiModels().catch(() => [] as string[]);
+        this.check(target);
+        const discovered = await this.geminiModels(true).catch(() => [] as string[]);
         for (const candidate of discovered.filter((m) => m !== activeModel && /flash/i.test(m)).slice(0, 3)) {
-          const retry = await this.request('gemini', JSON.stringify(body), bearer, candidate);
+          const retry = await this.request('gemini', JSON.stringify(body), bearer, candidate, target);
           if (retry.ok) {
             r = retry;
             activeModel = candidate;
-            this.configure({ geminiModel: candidate });
+            if (sameTarget(target, this.target())) this.configure({ geminiModels: discovered, geminiModel: candidate });
             break;
           }
           const retryErr = await retry.clone().text().catch(() => '');
