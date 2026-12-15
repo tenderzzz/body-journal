@@ -83,18 +83,21 @@ function reportedSwimming(text:string):RunEntry|undefined {
   const match=swim.match(label);
   return match?swimmingDuration(match[1]):undefined;
  };
- const minutes=duration(/(?:实际(?:游泳|游动|游了|运动)(?:时长|用时)?|(?:游动|移动|运动)时长)\s*[:：]?\s*([^\n]+)/);
+ const moving=duration(/(?:实际(?:游泳|游动|游了?|运动)(?:时长|用时)?|(?:游动|移动|运动)时长|净游(?:时长)?|连续(?:游泳|蛙泳|自由泳|仰泳|蝶泳|游了?))\s*[:：]?\s*([^\n]+)/);
  const elapsedMinutes=duration(/(?:总时长|总用时|经过时长)\s*[:：]?\s*([^\n]+)/)
   ??duration(/(?<!实际)(?:游泳|游了|蛙泳|自由泳|仰泳|蝶泳|混合泳|swimming)\s*(?:共|约|了|用时|时长)*\s*[:：]?\s*([^\n]+)/i);
+ // Only a session-wide rest total is subtractable, never a per-lap break.
+ const rest=duration(/(?:^|\n)(?:(?:其中|中途|累计|合计|总共)休息(?:了)?|休息(?:共|累计|合计|总时长))\s*[:：]?\s*([^\n]+)/);
+ const minutes=moving??(rest&&elapsedMinutes&&rest<elapsedMinutes?elapsedMinutes-rest:undefined);
  const distance=swim.match(/(?:距离|游了|游泳|蛙泳|自由泳|仰泳|蝶泳|混合泳|swimming)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(公里|千米|km|米|m)(?=$|[^a-zA-Z])/i);
  const km=distance?Number(distance[1])*(/^(?:米|m)$/i.test(distance[2]) ? .001 : 1):undefined;
  const strokes=(Object.entries(SWIM_STROKE_LABELS) as [NonNullable<RunEntry['swimStroke']>,string][]).filter(([,label])=>swim.includes(label));
  const swimStroke=strokes.length>1?'mixed':strokes[0]?.[0];
- const effort=swim.match(/强度\s*[:：]?\s*[^\n]{1,40}/)?.[0]??swim.match(/轻松|低强度|休闲/)?.[0];
+ const effort=swim.match(/非高强度|(?:低|中等|高|大)强度|强度\s*[:：]?\s*[^\n]{1,40}|轻松|休闲|放松|慢游|快速游|快游|竞速|冲刺|全力|非比赛|比赛/)?.[0];
  const {activeKcal,totalKcal,reportedKcal,calorieLabel,avgHeartRate,sourceApp,sourceId}=reportedRun(swim);
  const recorded=minutes!==undefined||elapsedMinutes!==undefined||km!==undefined||activeKcal!==undefined||totalKcal!==undefined||/游了|已游|游完|已完成/.test(swim);
  return {activity:'swimming',swimStroke,effort,km:km&&km<=1000?km:undefined,minutes,elapsedMinutes,stepsIncluded:false,
-  completion:swimmingCompletion(swim,recorded?'completed':'unknown'),activeKcal,totalKcal,reportedKcal,calorieLabel,avgHeartRate,sourceApp,sourceId};
+  completion:swimmingCompletion(swim,recorded&&!(rest&&elapsedMinutes&&rest>=elapsedMinutes)?'completed':'unknown'),activeKcal,totalKcal,reportedKcal,calorieLabel,avgHeartRate,sourceApp,sourceId};
 }
 
 export function parseTraining(text: string,notation:TrainingNotation={}): Analysis | null {
@@ -108,7 +111,7 @@ export function parseTraining(text: string,notation:TrainingNotation={}): Analys
   if(/^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}(?:日|号)?\s*$/.test(original)||/^(?:胸|背|肩|腿)(?:部|日|训练)?\s*[：:]?$/.test(original)||/^(?:补充|更正|纠正)[：:].*(?:实际|日期|发生|这次是)/.test(original)||/^我(?:不)?(?:喜欢|习惯|偏好|通常|一般|经常)/.test(original))continue;
   if(/^(感受|RPE|RIR|状态|备注|疼痛|恢复)\s*[:：]/i.test(original)){if(sets.length){sets.at(-1)!.effort=original;const rir=original.match(/RIR\s*[:：]?\s*(\d+)/i);if(rir)sets.at(-1)!.rir=+rir[1];if(/疼痛|不适|痛/.test(original))sets.at(-1)!.pain=original;}continue;}
   if(CARDIO_TEXT.test(original)||/\d\s*(?:km|公里)/i.test(original))continue;
-  if(swimming&&/^(?:泳姿|强度|距离|游动时长|实际游动|实际游了|休息)/.test(original))continue;
+  if(swimming&&/^(?:泳姿|强度|距离|游动时长|实际游|净游|连续游|(?:其中|中途|累计|合计|总共)?休息|(?:低|中等|高|大)强度)/.test(original))continue;
   if(/^(?:总时长|总用时|运动时长|移动时长|实际运动时长|平均配速|配速|平均心率|均心率|心率|平均步频|步频|活动热量|动态热量|总热量|消耗|热量|步数|来源|App|运动编号|训练编号)\s*[:：]?/i.test(original)||parseDailyActivity(original))continue;
   const line=original.replace(/[*xX×]/g,'×');
   if(/→|递减/.test(line)&&/\d(?:\.\d+)?\s*(?:→)/.test(line)){ask('递减组各档重量、次数以及重复轮数分别是多少？');continue;}

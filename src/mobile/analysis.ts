@@ -1,4 +1,4 @@
-import { parseAnalysisOutput, finishRecordAnalysis } from '../../electron/core/record-analysis';
+import { parseAnalysisOutput, finishRecordAnalysis, editActivityAnalysis } from '../../electron/core/record-analysis';
 import { FoodCatalog } from '../../electron/core/nutrition';
 import { recordPrompt } from '../../electron/ai/record-prompt';
 import { parseModelJSON } from '../../electron/ai/transport';
@@ -275,6 +275,16 @@ export class PhoneAnalysis {
       });
       throw Error('分析期间记录已修改。返回结果已保存在本条的分析历史。');
     }
+  }
+  async correctSwim(row: Row, patch: Partial<Record<'minutes'|'elapsedMinutes'|'activeKcal'|'totalKcal'|'swimStroke'|'effort', number|string|null>>) {
+    const source = healthRecord(row.record);
+    if (source.deleted || source.analysis?.run?.activity !== 'swimming' || source.analysisPending)
+      throw Error('请先确认游泳记录已分析且没有待处理的修改。');
+    const analysis = editActivityAnalysis(source.analysis, { run: patch });
+    return this.phone.save({
+      ...row.record,
+      detail: detailOf({ ...source, analysis, revision: source.revision + 1, updatedAt: new Date().toISOString() }),
+    }, stamp(row));
   }
   async correct(row: Row, update: { food: number; fraction: number } | { sets: SetEntry[] }) {
     const source = refineQuickMealRecord(healthRecord(row.record)),

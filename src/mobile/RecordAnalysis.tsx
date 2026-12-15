@@ -1,3 +1,4 @@
+import { SwimEditor } from './SwimEditor';
 import { useState } from 'react';
 import type { SetEntry } from '../shared/types';
 import type { Row, PhoneJournalModel } from './journal';
@@ -112,7 +113,14 @@ export function RecordAnalysis({
               </button>
             </>
           )}
-          {a.run && (
+          {a.run?.activity === 'swimming' ? (
+            <SwimEditor key={r.detail?.revision} run={a.run} disabled={busy || !!activeJob}
+              editable={!r.deleted && !r.detail?.pending} save={(patch, close) => void action(async () => {
+                const updated = await service.correctSwim(row, patch);
+                close();
+                return updated;
+              })} />
+          ) : a.run && (
             <p>
               有氧训练 {a.run.km ?? '—'} km · {a.run.minutes ?? '—'} 分钟
             </p>

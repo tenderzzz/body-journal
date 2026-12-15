@@ -2,7 +2,7 @@ import type { Analysis, HealthRecord, ModelRun, FoodPreset, ExerciseRules, Macro
 import { normalizeAnalysis, type ExerciseAlias } from '../../src/shared/exercises';
 import { prepareMealIngredients, ingredientIdentity, ingredientScale, ingredientAmount, isWaterBasedDrink, defaultDrinkServingMl } from '../../src/shared/food';
 import { mealLabel, mealSlot } from '../../src/shared/meals';
-import { analysisSchema, MAX_MEAL_INGREDIENTS } from './validation';
+import { analysisSchema, MAX_MEAL_INGREDIENTS, runSchema, dailyActivitySchema } from './validation';
 import { localAnalysisSchema } from '../../src/shared/record-detail';
 import { normalizeModelOutput } from '../ai/model-output';
 import { parseTraining } from './parser';
@@ -32,6 +32,55 @@ export function withActivityOverrides<
   return next;
 }
 
+/** Apply only edited fields. Both clients persist explicit clears across reanalysis. */
+export function editActivityAnalysis(initial: Analysis, patch: {
+  run?: Record<string, unknown>;
+  dailyActivity?: Record<string, unknown>;
+  trainingMinutes?: number | null;
+}): Analysis {
+  const overrides = structuredClone(initial.activityOverrides ?? {});
+  const cleared = new Set(overrides.cleared ?? []);
+  for (const group of ['run', 'dailyActivity'] as const) {
+    const changes = patch[group];
+    if (!changes) continue;
+    const schema = group === 'run' ? runSchema : dailyActivitySchema;
+    const nonNull = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== null));
+    const saved = { ...overrides[group] } as Record<string, unknown>;
+    for (const [key, value] of Object.entries(changes)) {
+      if (!Object.hasOwn(schema.shape, key)) throw Error('活动字段无效');
+      if (value === null) {
+        delete saved[key];
+        cleared.add(`${group}.${key}`);
+      } else cleared.delete(`${group}.${key}`);
+    }
+    if (group === 'run' && typeof nonNull.inclinePercent === 'number') nonNull.inclineSource = 'reported';
+    Object.assign(saved, schema.partial().strict().parse(nonNull));
+    Object.assign(overrides, { [group]: saved });
+  }
+  if (patch.trainingMinutes !== undefined) {
+    if (patch.trainingMinutes === null) {
+      overrides.training = {};
+      cleared.add('training.durationMinutes');
+    } else {
+      overrides.training = { durationMinutes: patch.trainingMinutes };
+      cleared.delete('training.durationMinutes');
+    }
+  }
+  overrides.cleared = [...cleared];
+  const next = withActivityOverrides({ ...initial, run: initial.run && { ...initial.run },
+    dailyActivity: initial.dailyActivity && { ...initial.dailyActivity },
+    training: initial.training && { ...initial.training } }, overrides);
+  const run = next.run;
+  if (run?.activity === 'swimming') {
+    if (run.minutes && run.minutes > (run.elapsedMinutes ?? 1440))
+      throw Error('实际游动时长不能超过总时长或一天。');
+    if (run.activeKcal !== undefined && run.totalKcal !== undefined && run.activeKcal > run.totalKcal)
+      throw Error('活动热量不能超过总热量。');
+  }
+  analysisSchema.parse(next);
+  return next;
+}
+
 export function parseAnalysisOutput(old: HealthRecord, value: unknown, engine: Analysis['engine']) {
   // Earlier meal prompts requested only the source id for an identical meal.
   // Supply the display text locally for that response; ordinary analyses still
@@ -54,9 +103,18 @@ export function parseAnalysisOutput(old: HealthRecord, value: unknown, engine: A
   );
   if (engine !== 'local') {
     a = { ...a, memoryWarnings: normalized.memoryWarnings };
+    const source = [old.text, ...(old.followups ?? []).map((f) => f.answer)].join('\n');
+    const local = (a.sets && !old.attachments.length) || a.run?.activity === 'swimming'
+      ? parseTraining(source) : null;
+    if (a.run?.activity === 'swimming' && local?.run?.activity === 'swimming') {
+      // Retain explicit stroke and effort when the model omitted them. Manual clears still win.
+      for (const field of ['swimStroke', 'effort'] as const) {
+        if (!a.run[field] && local.run[field] && !old.analysis?.activityOverrides?.cleared?.includes('run.' + field))
+          Object.assign(a.run, { [field]: local.run[field] });
+      }
+    }
     if (a.sets) {
-      const source = [old.text, ...(old.followups ?? []).map((f) => f.answer)].join('\n');
-      const sourceSets = old.attachments.length ? [] : (parseTraining(source)?.sets ?? []);
+      const sourceSets = old.attachments.length ? [] : (local?.sets ?? []);
       a.sets = a.sets.map((set) => {
         const named = sourceSets.filter(
           (s) =>

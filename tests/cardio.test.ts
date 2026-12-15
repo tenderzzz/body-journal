@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {parseTraining} from '../electron/core/parser';
-import {estimateDay,refs} from '../src/shared/energy';
+import {estimateDay,evaluateExpenditureCalibration,refs} from '../src/shared/energy';
 import {computeStats,needsAnalysis} from '../src/shared/stats';
 import {HealthStore} from '../electron/core/store';
 import {FoodCatalog} from '../electron/core/nutrition';
@@ -85,22 +85,90 @@ test('swimming logs preserve actual and elapsed time, meters, and completion ind
  assert.equal(parseTraining('游泳90分钟，后来取消游泳')!.run!.completion,'unknown');
 });
 
-test('swimming leaves daily steps intact and uses only explicitly reported device calories',()=>{
- const text='自由泳800米，实际游动30分钟，总时长50分钟',analysis=parseTraining(text)!;
- const record=entry('synthetic-swim',{text,analysis});
- const result=estimate(record);
+function swimRecord(text:string) {
+ return entry('synthetic-swim',{text,analysis:parseTraining(text)});
+}
+
+test('explicit swim time uses MET net of the same baseline with no step deduction or extra rest discount',()=>{
+ const text='自由泳800米，实际游动30分钟，总时长50分钟';
+ const result=estimate(swimRecord(text)), swim=result.workouts[0];
  assert.equal(result.walking!.nonTrainingSteps,9000);
  assert.deepEqual(result.walking!.deductions,[]);
- assert.equal(result.workouts.length,0);
- assert.ok(result.missing.some(item=>item.includes('游泳已记录')));
- assert.equal(result.activityComplete,false);
-
- const reported=estimate({...record,analysis:parseTraining(text+'，活动热量 270 kcal')});
- assert.equal(reported.walking!.nonTrainingSteps,9000);
- assert.equal(reported.workouts[0].activity,'swimming');
+ assert.equal(result.activityComplete,true);
+ assert.equal(swim.method,'met');
+ assert.equal(swim.assumed,false);
+ assert.deepEqual(swim.minutes,{low:30,high:30});
+ assert.deepEqual(swim.met,{low:5.8,high:5.8});
+ const gross=5.8*3.5*80/200*30;
+ assert.equal(swim.gross!.low,gross);
+ assert.ok(Math.abs(swim.extra.low-(gross-result.baseline!.high*30/1440))<1e-8);
+ const reported=estimate(swimRecord(text+'，活动热量 270 kcal，总热量 310 kcal'));
+ assert.equal(reported.workouts.length,1);
  assert.equal(reported.workouts[0].method,'app-active');
  assert.deepEqual(reported.workouts[0].minutes,{low:30,high:50});
- assert.equal(reported.workouts[0].comparison?.formula,null);
+ assert.deepEqual(reported.workouts[0].comparison?.formula,swim.extra);
+});
+
+test('elapsed-only swimming uses visible scenarios, leaves source untouched and honors manual gaps',()=>{
+ const record=swimRecord('蛙泳一个半小时，强度不大'), before=structuredClone(record);
+ const result=estimate(record), swim=result.workouts[0];
+ assert.equal(result.activityComplete,true);
+ assert.equal(result.walking!.nonTrainingSteps,9000);
+ assert.equal(swim.assumed,true);
+ assert.deepEqual(swim.minutes,{low:45,high:67.5});
+ assert.deepEqual(swim.met,{low:5.3,high:5.3});
+ assert.match(swim.basis,/蛙泳.*休闲.*50%–75%.*45–67.5/);
+ assert.ok(Math.abs(swim.extra.high-(5.3*3.5*80/200-result.baseline!.low/1440)*67.5)<1e-8);
+ assert.equal(swim.gross!.high,5.3*3.5*80/200*67.5);
+ assert.deepEqual(record,before);
+ assert.equal(estimate(record,{activityComplete:false,autoCoverage:false}).activityComplete,false);
+ const total=estimate(swimRecord('蛙泳90分钟，总热量 390 kcal')).workouts[0];
+ assert.equal(total.method,'app-total');
+ assert.equal(total.assumed,false);
+ assert.equal(total.comparison?.formula,null);
+ assert.doesNotMatch(total.basis,/50%/);
+ const unclear=estimate(swimRecord('蛙泳90分钟，消耗 300 kcal')).workouts[0];
+ assert.equal(unclear.comparison?.selected,'formula');
+ assert.equal(unclear.assumed,true);
+});
+
+test('calibration identifies provisional swimming days without overriding exclusions',()=>{
+ const sample=(text:string,activityComplete=true)=>{
+  const d=estimate(swimRecord(text),{autoCoverage:false,mealComplete:true,activityComplete});
+  const intake={...d.intake,complete:true,kcal:{low:1800,high:2000}};
+  return evaluateExpenditureCalibration({today:'2026-10-16',activeProfile:profile,weights:new Map(),
+   getDay:day=>({...d,date:day,intake})}).sampleDays!.at(-1)!;
+ };
+ const included=sample('仰泳一小时');
+ assert.equal(included.excluded,undefined);
+ assert.equal(included.note,'游泳按总时长暂估');
+ assert.equal(sample('仰泳一小时，实际游动25分钟').note,undefined);
+ assert.equal(sample('仰泳一小时，总热量250大卡').note,undefined);
+ const excluded=sample('仰泳一小时',false);
+ assert.ok(excluded.excluded);
+ assert.equal(excluded.note,undefined);
+});
+
+test('swim effort, rest totals, continuous activity and multiple strokes are interpreted separately',()=>{
+ const swim=(text:string)=>estimate(swimRecord(text)).workouts[0];
+ assert.equal(swim('蛙泳60分钟，高强度').met!.low,10.3);
+ assert.equal(swim('仰泳60分钟，非高强度').met!.low,4.8);
+ assert.equal(swim('连续自由泳20分钟').minutes.high,20);
+ assert.equal(swim('蝶泳，实际游动10分钟').met!.low,13.8);
+ assert.deepEqual(swim('游泳总时长50分钟，蛙泳和仰泳').met,{low:4.8,high:6});
+ assert.deepEqual(swim('游泳总时长50分钟，中途休息15分钟').minutes,{low:35,high:35});
+ assert.equal(swim('游泳50分钟，每组休息2分钟').assumed,true);
+ assert.deepEqual(swim('游泳总时长50分钟，实际游了30分钟').minutes,{low:30,high:30});
+});
+
+test('a distance alone, invalid timing, incomplete sessions and contradictory device data never produce calories',()=>{
+ for(const text of ['游泳800米','蛙泳30分钟，取消了','计划游泳60分钟','游泳总时长30分钟，实际游动45分钟',
+  '游泳总时长20分钟，累计休息20分钟','游泳30分钟，活动热量200 kcal，总热量180 kcal']){
+  assert.equal(estimate(swimRecord(text)).workouts.length,0,text);
+ }
+ for(const patch of [{status:'pending' as const},{deleted:true}]){
+  assert.equal(estimate({...swimRecord('游泳30分钟'),...patch}).workouts.length,0);
+ }
 });
 
 test('old swimming enum failures recover once without a provider and preserve other pending results',t=>{

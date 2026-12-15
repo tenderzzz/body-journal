@@ -3,9 +3,8 @@ import type { ExerciseRules } from './types';
 import { addCalendarDays, calendarDay } from './dates';
 import { computeStats } from './stats';
 import type { InsightDay } from './phone-insights';
-export function buildDailyInsights(energy: EnergyReader, rules: ExerciseRules, now = new Date()) {
-  const read = energy.read(),
-    timezone = read.zone,
+export function buildDailyInsights(energy: EnergyReader, rules: ExerciseRules, now = new Date(), read = energy.read()) {
+  const timezone = read.zone,
     today = energy.today(now);
   const civilToday = calendarDay(now.toISOString(), timezone);
   const dates = new Set([

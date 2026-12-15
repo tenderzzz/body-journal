@@ -650,7 +650,7 @@ summary:focus-visible {
   padding: 6px 10px;
   font: inherit;
 }
-.phone-model label > select { display: block; width: 100%; margin-top: 6px; }
+.phone-model label > select, .swim-editor label > select { display: block; width: 100%; margin-top: 6px; }
 .phone-model button, .phone-analysis button { min-height: 44px; }
 .food-correction { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-block-start: 1px solid #dce6e1; }
 .food-correction span { min-width: 0; overflow-wrap: anywhere; }

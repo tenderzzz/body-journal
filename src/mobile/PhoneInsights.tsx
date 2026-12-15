@@ -77,6 +77,13 @@ function Energy({ view, openDay }: { view: PhoneInsights; openDay: (date: string
           </div>
         </dl>
       </section>
+      {view.swims?.[date]?.map(swim => (
+        <section className="insight-section" key={swim.recordId} aria-label="游泳消耗">
+          <h2>游泳 · 额外 {amount(swim.extra, 'kcal')}</h2>
+          <p>{swim.basis}</p>
+          <small>已扣除同期日常消耗。{swim.assumed && '游动占比是估算假设，可在训练记录中修改游动时长。'}</small>
+        </section>
+      ))}
       {view.manifest.calibration && <CalibrationCard reading={{...view.manifest.calibration, sampleDays:view.sampleDays}}
         activeOffset={view.manifest.calibration.activeOffsetKcal} />}
       <section className="insight-section">

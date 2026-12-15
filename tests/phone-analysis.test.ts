@@ -637,3 +637,49 @@ test('encrypted sync reports the latest peer build, ignores other archives and t
   files.set('build-'+mobile.device,JSON.stringify(phone.sent));
   assert.equal((await exchangeVersions(mac,folder,names,{peer:next.sent},now)).peer?.build,'15');
 });
+
+test('offline phone swim estimates and explicit corrections survive reanalysis and two-way sync', async (t) => {
+  const archive = randomUUID(), p = rig(archive);
+  const date = '2026-10-10', occurredAt = date+'T16:00:00+08:00';
+  const source = await p.phone.save({...record('仰泳总时长80分钟，轻松', 'training'), occurredAt}, null);
+  const body = await p.phone.save({...record('合成体重','body'),occurredAt:date+'T08:00:00+08:00',body:{weightKg:75}},null);
+  const service = new PhoneAnalysis(p.phone, {async infer() {
+    return response({summary:'合成游泳',questions:[],assumptions:[],
+      run:{activity:'swimming',elapsedMinutes:80,completion:'completed'}});
+  }} as unknown as MobileModels);
+  const original = await service.analyze(source, []);
+  const profile = {id:'test',createdAt:occurredAt,effectiveDate:date,age:28,heightCm:176,sex:'male' as const,
+    activity:'seated' as const,strengthMinutes:{low:30,high:60},strengthPerWeek:2,runMinutes:30,runPerWeek:1,
+    runPace:360,generalAdult:true,usualSteps:3000};
+  const lib = {timezone:'Asia/Shanghai',rules:EMPTY_RULES,energy:{profiles:[profile],targets:[],days:[],proposals:[]}};
+  const workout = (row: typeof source) => localInsights([row,body],lib,null,
+    {archive,device:p.device,enabled:true},new Date(occurredAt))!.swims![date][0];
+  assert.match(workout(original).basis,/仰泳 · 休闲 4.8 MET.*40–60 分钟/);
+  await assert.rejects(service.correctSwim(original,{minutes:90}), /实际游动/);
+  await assert.rejects(service.correctSwim(original,{activeKcal:300,totalKcal:200}), /活动热量/);
+  const fixed = await service.correctSwim(original,{minutes:36,swimStroke:'breaststroke',effort:'高强度'});
+  assert.equal(workout(fixed).assumed,false);
+  assert.match(workout(fixed).basis,/蛙泳.*10.3 MET.*实际游动 36/);
+  assert.equal(fixed.record.text,original.record.text);
+  await assert.rejects(service.correctSwim(original,{minutes:25}));
+  const analyzed = await service.analyze(fixed, []);
+  assert.deepEqual(workout(analyzed),workout(fixed));
+  const {folder} = remote(), tmp = mkdtempSync(path.join(tmpdir(),'bodyjournal-swim-sync-'));
+  const mac = new HealthStore(tmp,new FoodCatalog([]),path.join(tmp,'inbox'),false);
+  t.after(()=>{mac.close();rmSync(tmp,{recursive:true,force:true});});
+  mac.deviceRecords.bind(archive);
+  const macId = { archive, device: mac.deviceRecords.device };
+  await exchange(p,p.phone,folder);
+  assert.deepEqual((await exchange(macId,mac.deviceRecords,folder)).issues,[]);
+  const saved = mac.record(original.record.id);
+  assert.equal(saved.analysis?.run?.minutes,36);
+  assert.equal(saved.analysis?.run?.effort,'高强度');
+  mac.updateActivity({id:saved.id,revision:saved.revision,run:{minutes:40,activeKcal:355}});
+  await exchange(macId,mac.deviceRecords,folder);
+  await exchange(p,p.phone,folder);
+  const synced = (await p.phone.rows()).find(row=>row.record.id===saved.id)!;
+  assert.match(workout(synced).basis,/355 kcal/);
+  const cleared = await service.correctSwim(synced,{minutes:null,activeKcal:null});
+  assert.equal(workout(cleared).assumed,true);
+  assert.ok(cleared.record.detail?.analysis?.activityOverrides?.cleared?.includes('run.minutes'));
+});

@@ -39,7 +39,7 @@ function EnergyRing({overview,date,onDate}:{overview:Overview;date:string;onDate
         <span><strong>{ratio===null?'—':ratio+'%'}</strong><small>摄入 / 消耗</small></span>
       </div><dl className="energy-totals">{rows.map(row=><div key={row.name} title={row.range?'估算区间 '+fmtRange(row.range):undefined}>
         <dt><i className={'plot-color '+row.color}/>{row.name}</dt><dd>{row.value!==null?<>{row.value} <small>kcal</small></>:<span>{row.empty}</span>}</dd>
-      </div>)}</dl></div><p className="energy-verdict">{note}</p><small className="overview-basis">数值与占比取估算区间中点</small>
+      </div>)}</dl></div><p className="energy-verdict">{note}</p><small className="overview-basis">数值与占比取估算区间中点{overview.estimatedSwim?' · 游泳按总时长暂估，可在记录中修改游动时长':''}</small>
     </>}
   </section>;
 }

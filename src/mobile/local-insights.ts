@@ -36,7 +36,8 @@ export function localInsights(
     () => records,
     () => zone,
   );
-  const built = buildDailyInsights(energy, lib?.rules ?? EMPTY_RULES, now);
+  const read = energy.read();
+  const built = buildDailyInsights(energy, lib?.rules ?? EMPTY_RULES, now, read);
   const local = [...built.months.values()].flat();
   // A complete local history is authoritative, including dates that no longer exist.
   const days = new Map(partial ? cache?.days.map((d) => [d.date, d]) : []);
@@ -52,9 +53,16 @@ export function localInsights(
       for (const op of replica?.ops ?? []) invalidate(op.record.occurredAt);
     }
   }
-  for (const day of local) if (!days.has(day.date)) days.set(day.date, day);
+  const swims: NonNullable<PhoneInsights['swims']> = {};
+  for (const day of local) {
+    if (days.has(day.date)) continue;
+    days.set(day.date, day);
+    const items = read.estimates.get(day.date)?.workouts.filter(w => w.activity === 'swimming');
+    if (items?.length) swims[day.date] = items.map(({recordId, basis, extra, assumed}) => ({recordId, basis, extra, assumed}));
+  }
   return {
     local: true,
+    swims,
     sampleDays: partial ? undefined : built.sampleDays,
     partial: partial && !!cache,
     manifest: {

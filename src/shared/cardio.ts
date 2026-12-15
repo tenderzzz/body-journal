@@ -10,9 +10,14 @@ export const CARDIO_TEXT=new RegExp(LAND_CARDIO_TEXT.source+'|有氧|'+SWIMMING_
 export const cardioUsesSteps=(run:RunEntry)=>run.activity!=='swimming'&&run.stepsIncluded!==false;
 
 export function swimmingCompletion(text:string,reported:RunEntry['completion']='unknown'):NonNullable<RunEntry['completion']> {
-  if(/取消[^，,。；;\n]{0,10}游泳|游泳[^，,。；;\n]{0,10}取消|(?:未|没(?:有)?)(?:游泳|下水|游完|完成)/.test(text))return 'unknown';
-  const planned=text.split('\n').some(line=>CARDIO_PLAN_HEADING.test(line))
-    ||/(?:原计划|计划|打算|准备|明天|下次|预计)[^，,。；;\n]{0,10}(?:游泳|蛙泳|自由泳|仰泳|蝶泳)/.test(text);
+  const parts=text.split(/[，,。；;\n]/).map(line=>line.trim());
+  const cancelled=parts.some(line=>
+    /^(?:后来|临时|最终|最后)?取消(?:了)?$/.test(line)
+    || (SWIMMING_TEXT.test(line)&&/取消/.test(line))
+    || /(?:未|没(?:有)?)(?:去游|游泳|下水|游完|完成|游了?$)/.test(line));
+  if(cancelled)return 'unknown';
+  const planned=parts.some(line=>CARDIO_PLAN_HEADING.test(line)
+    || (SWIMMING_TEXT.test(line)&&/(?:原计划|计划|打算|准备|明天|下次|预计)/.test(line)));
   if(planned&&!/实际|已游|游完|已完成/.test(text))return 'planned';
   return reported;
 }

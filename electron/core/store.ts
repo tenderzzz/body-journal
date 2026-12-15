@@ -1,4 +1,4 @@
-import {parseAnalysisOutput,finishRecordAnalysis,withActivityOverrides} from './record-analysis';
+import {parseAnalysisOutput,finishRecordAnalysis,withActivityOverrides,editActivityAnalysis} from './record-analysis';
 import {refineQuickMealRecord} from '../../src/shared/quick-meals';
 import {MacReplicas,confirmedPortions,editedPortions,applyPortions} from './device-records';
 import {historyResult,type HistoryResult} from '../../src/shared/personal-library';
@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, statSync, lstatSync, realpathSync, copyFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Analysis, Attachment, Envelope, HealthRecord, Memory, Message, Settings, CoachProfile, MemoryChange, ModelRun, ExerciseRules, FoodPreset, FoodCandidate, CommonDish, DishDefinition, SyncItem } from '../../src/shared/types';
-import { analysisSchema, storedAnalysisSchema, bodySchema, envelopeSchema, idSchema, memoryInputSchema, settingsSchema, readableError, coachProfileSchema, memoryChangeSchema, runSchema, dailyActivitySchema } from './validation';
+import { analysisSchema, storedAnalysisSchema, bodySchema, envelopeSchema, idSchema, memoryInputSchema, settingsSchema, readableError, coachProfileSchema, memoryChangeSchema } from './validation';
 import { localRecordStatus, parseBody, parseTraining } from './parser';
 import { FoodCatalog } from './nutrition';
 import {sameMealDescription} from './meal-edit';
@@ -455,28 +455,8 @@ export class HealthStore {
     if(old.deleted)throw new Error('记录已删除');
     if(old.revision!==p.revision)throw new Error('记录已变化，请刷新后再修改。');
     if(!['training','note'].includes(old.kind))throw new Error('这类记录没有活动数据');
-    const overrides:NonNullable<Analysis['activityOverrides']>=structuredClone(old.analysis?.activityOverrides??{});
-    const cleared=new Set(overrides.cleared??[]);
-    for(const group of ['run','dailyActivity'] as const){
-      const changes=p[group];if(!changes)continue;
-      const schema=group==='run'?runSchema.partial().strict():dailyActivitySchema.partial().strict();
-      const nonNull=Object.fromEntries(Object.entries(changes).filter(([,v])=>v!==null));
-      // Validate key names even for null (cleared) fields.
-      for(const key of Object.keys(changes))if(!(key in (group==='run'?runSchema.shape:dailyActivitySchema.shape)))throw new Error('活动字段无效');
-      if(group==='run'&&typeof nonNull.inclinePercent==='number')nonNull.inclineSource='reported';
-      const checked=schema.parse(nonNull),saved={...overrides[group]} as Record<string,unknown>;
-      for(const [key,v] of Object.entries(changes)){if(v===null){delete saved[key];cleared.add(`${group}.${key}`);}else cleared.delete(`${group}.${key}`);}
-      Object.assign(saved,checked);Object.assign(overrides,{[group]:saved});
-    }
-    if(p.trainingMinutes!==undefined){
-      if(p.trainingMinutes===null){overrides.training={};cleared.add('training.durationMinutes');}
-      else{overrides.training={durationMinutes:p.trainingMinutes};cleared.delete('training.durationMinutes');}
-    }
-    overrides.cleared=[...cleared];
     const initial=old.analysis??{summary:'手动补充活动数据',questions:[],assumptions:[],engine:'local' as const,at:iso()};
-    const analysis=withActivityOverrides({...initial,...(p.trainingMinutes!==undefined&&!initial.training?{training:inferSession(old.text,initial.sets)}:{})},overrides);
-    // A manually entered daily report requires explicit scope and coverage.
-    analysisSchema.parse(analysis);
+    const analysis=editActivityAnalysis({...initial,...(p.trainingMinutes!==undefined&&!initial.training?{training:inferSession(old.text,initial.sets)}:{})},p);
     return this.commitRevision(old,{...old,analysis,status:analysis.questions.length?'needs_info':'ready'},{preserveStrength:true});
   }
   private invalidate(id:string,skip:Set<string>=new Set(),updatedRecord?:HealthRecord) {

@@ -52,7 +52,7 @@ export type TodaySummary={
   weight:{latest:{id:string;date:string;kg:number}|null;change:number|null};
 };
 export type EnergyOverview={
-  date:string;today:string;stepDate:string;
+  date:string;today:string;stepDate:string;estimatedSwim?:boolean;
   days:{date:string;intake:Range|null;expenditure:Range|null;mealComplete:boolean}[];
   balance:Range|null;balanceState:DailyEnergyEstimate['balanceState'];activityComplete:boolean;
   steps:{date:string;count:number|null;scope?:WalkingEstimate['scope'];coverage?:WalkingEstimate['coverage'];conflict:boolean}[];
@@ -70,7 +70,7 @@ export type ActivityLevel='seated'|'walking'|'physical';
 export type EnergyGoal='maintain'|'lose'|'gain';
 export type EnergyBaselineAnchor={modelVersion:string;capturedAt:string;references:Record<ActivityLevel,StepReference>;factors:Record<ActivityLevel,Range>;dayEvidence?:{date:string;hash:string}[]};
 export type EnergyCalibration={offsetKcal:number;from:string;to:string;windowDays:number;validDays:number;weightStartKg:number;weightEndKg:number;weightDeltaKg:number;avgIntakeKcal:number;avgFormulaKcal:number;impliedExpenditureKcal:number;appliedAt:string};
-export type EnergyCalibrationCheck={sampleDays?:{date:string;excluded?:string}[];eligible:boolean;from:string;to:string;windowDays:number;validDays:number;requiredDays:number;weeklyWeightDays:number[];reasons:string[];weightStartKg:number|null;weightEndKg:number|null;weightDeltaKg:number|null;avgIntakeKcal:number|null;avgFormulaKcal:number|null;impliedMaintenanceKcal:number|null;formulaMaintenanceKcal:number|null;suggestedOffsetKcal:number|null;activeCalibration:EnergyCalibration|null;conclusion:string};
+export type EnergyCalibrationCheck={sampleDays?:{date:string;excluded?:string;note?:string}[];eligible:boolean;from:string;to:string;windowDays:number;validDays:number;requiredDays:number;weeklyWeightDays:number[];reasons:string[];weightStartKg:number|null;weightEndKg:number|null;weightDeltaKg:number|null;avgIntakeKcal:number|null;avgFormulaKcal:number|null;impliedMaintenanceKcal:number|null;formulaMaintenanceKcal:number|null;suggestedOffsetKcal:number|null;activeCalibration:EnergyCalibration|null;conclusion:string};
 export type EnergyProfile={id:string;createdAt:string;effectiveDate:string;age:number;heightCm:number;sex:'male'|'female';activity:ActivityLevel;strengthMinutes:Range;strengthPerWeek:number;runMinutes:number;runPerWeek:number;runPace:number;generalAdult:boolean;usualSteps?:number;strideCm?:number;baselineAnchor?:EnergyBaselineAnchor;calibration?:EnergyCalibration};
 export type EnergyTarget={id:string;createdAt:string;effectiveDate:string;mode:EnergyGoal;kcal:number;protein:number|null;origin:'manual'|'initial'|'adjustment';proposalId?:string;undoneAt?:string;cleared?:boolean};
 export type DailyEnergyInput={autoCoverage?:boolean;dayPolicy?:string;stepSources?:{id:string;revision:number}[];reviewReasons?:string[];date:string;timezone:string;activity?:ActivityLevel;steps?:number;stepsScope?:'all'|'nonTraining';stepCoverage?:'full'|'partial';walkingKm?:number;stepSourceId?:string;excludedWorkoutIds?:string[];distinctWorkoutPairs?:[string,string][];mealComplete:boolean;activityComplete:boolean;mealSources:{id:string;revision:number}[];activitySources:{id:string;revision:number}[];updatedAt:string};

@@ -50,7 +50,7 @@ export function CalibrationCard({ reading, activeOffset, onAction }: {
     {reading.sampleDays && <details className="calibration-samples">
       <summary>查看纳入日期和排除原因</summary>
       <p>按已记录的餐食估算。若有漏记，可在 Mac 的当天记录核对中标注。</p>
-      {reading.sampleDays.slice().reverse().map(s=><div key={s.date}><time>{s.date}</time> {s.excluded ?? '纳入'}</div>)}
+      {reading.sampleDays.slice().reverse().map(s=><div key={s.date}><time>{s.date}</time> {s.excluded ?? (s.note ? '纳入 · '+s.note : '纳入')}</div>)}
     </details>}
     <footer className="calibration-footer">
       <div><strong>{activeOffset === null ? '当前使用默认公式' : '已启用校准 · ' + signed(activeOffset) + ' kcal/天'}</strong>

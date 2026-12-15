@@ -59,7 +59,8 @@ const manifestSchema = z.strictObject({
 });
 export type InsightDay = z.infer<typeof daySchema>;
 export type InsightManifest = z.infer<typeof manifestSchema>;
-export type PhoneInsights = { sampleDays?:import('./types').EnergyCalibrationCheck['sampleDays'];local?:boolean;partial?:boolean;manifest: InsightManifest; days: InsightDay[] };
+// Workout explanations are local only. Do not add fields to shared v1 month files.
+export type PhoneInsights = { swims?: Record<string, Pick<import('./types').EnergyWorkout,'recordId'|'basis'|'extra'|'assumed'>[]>; sampleDays?:import('./types').EnergyCalibrationCheck['sampleDays'];local?:boolean;partial?:boolean;manifest: InsightManifest; days: InsightDay[] };
 
 export async function receiveInsights(
   archive: string,

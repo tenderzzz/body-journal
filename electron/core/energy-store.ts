@@ -117,7 +117,8 @@ export class EnergyStore extends EnergyReader{
     const priorWeight=index.weights.find(r=>index.dates.get(r.id)!<from);
     const prior=priorWeight&&index.byId.get(priorWeight.id);
     const priorTraining=refs(records.filter(r=>r.kind==='training'&&index.dates.get(r.id)!<from));
-    const hash=digest({model:ENERGY_MODEL_VERSION,recordPolicy:ENERGY_RECORD_POLICY_VERSION,dayPolicy:DAY_POLICY_VERSION,zone,records:[...new Map([...selected,...anchorRecords,...(prior?[prior]:[])].map(r=>[r.id,r])).values()].sort((a,b)=>a.id.localeCompare(b.id)).map(r=>{const {analysisError,analysisAttemptedRevision,...evidence}=r;return evidence;}),priorTraining,profiles,targets,days:days.filter(d=>d.timezone===zone&&(anchorDates.has(d.date)||d.date>=inputStart&&d.date<=to))});
+    const recordPolicy=selected.some(r=>r.analysis?.run?.activity==='swimming')?ENERGY_RECORD_POLICY_VERSION+'-swim-met-v1':ENERGY_RECORD_POLICY_VERSION;
+    const hash=digest({model:ENERGY_MODEL_VERSION,recordPolicy,dayPolicy:DAY_POLICY_VERSION,zone,records:[...new Map([...selected,...anchorRecords,...(prior?[prior]:[])].map(r=>[r.id,r])).values()].sort((a,b)=>a.id.localeCompare(b.id)).map(r=>{const {analysisError,analysisAttemptedRevision,...evidence}=r;return evidence;}),priorTraining,profiles,targets,days:days.filter(d=>d.timezone===zone&&(anchorDates.has(d.date)||d.date>=inputStart&&d.date<=to))});
     read.hashes.set(key,hash);
     return hash;
   }
@@ -199,6 +200,7 @@ export class EnergyStore extends EnergyReader{
         conflict:!walking&&estimate.missing.some(reason=>reason.includes('选择步数来源')||reason.includes('步数来源已删除'))};
     });
     return {date,today,stepDate,days,balance:current.balance,balanceState:current.balanceState,activityComplete:current.activityComplete,
+      estimatedSwim:current.workouts.some(w=>w.activity==='swimming'&&w.assumed),
       steps,calibration:this.calibrationCheck(now,read)};
   }
   applyCalibration(now=new Date()){

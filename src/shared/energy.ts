@@ -1,4 +1,5 @@
 import {CARDIO_ACTIVITY_LABELS,cardioUsesSteps,recordCardio,walkingMET} from './cardio';
+import {swimmingEstimate} from './swimming';
 import type {ActivityLevel, DailyEnergyEstimate, DailyEnergyInput, EnergyCalibration, EnergyCalibrationCheck, EnergyGoal, EnergyProfile, EnergyTarget, EnergyWorkout, HealthRecord, Range, RunEntry, DailyActivity, WalkingEstimate, ActivityDuplicate, StepReference} from './types';
 import {journalDay as localDay,calendarDay,dayBounds,atTime} from './dates';
 import {inferSession,runCompletion} from './exercises';
@@ -312,8 +313,12 @@ export function estimateDay(date:string,timezone:string,records:HealthRecord[]|E
       if(positive(run.km)&&positive(run.minutes)&&positive(run.paceSecondsPerKm)&&Math.abs(run.minutes*60/run.km-run.paceSecondsPerKm)/run.paceSecondsPerKm>.05){missing.push(`跑步距离、时长与配速相差超过5%，请核对：${r.id}`);unsupported=true;continue;}
       if(nonnegative(run.activeKcal)&&nonnegative(run.totalKcal)&&run.activeKcal>run.totalKcal){missing.push(`${label}活动热量超过总热量：${r.id}`);unsupported=true;continue;}
       const isSwimming=run.activity==='swimming',isWalking=run.activity==='incline'||run.activity==='walking';
-      const met=isSwimming?null:isWalking?walkingMET(run,minutes):pace?runningMET(pace):null,appMinutes={low:minutes,high:run.elapsedMinutes??minutes};
+      const swim=isSwimming?swimmingEstimate(run):null;
+      if(isSwimming&&!swim){missing.push(`请核对游动时长和总时长：${r.id}`);unsupported=true;continue;}
+      const met=isSwimming?swim!.met:isWalking?walkingMET(run,minutes):pace?runningMET(pace):null,appMinutes={low:minutes,high:run.elapsedMinutes??minutes};
       if(appMinutes.high>1440){missing.push(`${label}总时长超过一天：${r.id}`);unsupported=true;continue;}
+      const moving=swim?.minutes??{low:minutes,high:minutes};
+      const formula=met&&(isSwimming||isWalking||run.terrain!=='hilly')?workoutExtra(weight.kg,moving,met,baseline):null;
       let extra:Range,method:EnergyWorkout['method'],basis:string;
       if(nonnegative(run.activeKcal)){
         extra={low:Math.max(0,run.activeKcal-(baseline.high-resting!)*appMinutes.high/1440),high:Math.max(0,run.activeKcal-(baseline.low-resting!)*appMinutes.low/1440)};
@@ -322,21 +327,24 @@ export function estimateDay(date:string,timezone:string,records:HealthRecord[]|E
         extra={low:Math.max(0,run.totalKcal-baseline.high*appMinutes.high/1440),high:Math.max(0,run.totalKcal-baseline.low*appMinutes.low/1440)};
         method='app-total';basis=`${run.sourceApp??'App'}报告总热量${run.totalKcal} kcal；扣除同期日常基线`;
       }else{
-        if(isSwimming){missing.push(`游泳已记录，消耗待补充明确口径的设备活动热量或总热量：${r.id}`);unsupported=true;continue;}
-        if(run.reportedKcal!==undefined)assumptions.push(`跑步${r.id}保留原报告“${run.calorieLabel??'消耗'} ${run.reportedKcal} kcal”，口径待核对，暂用公式估算。`);
+        if(run.reportedKcal!==undefined)assumptions.push(`${label}保留原报告“${run.calorieLabel??'消耗'} ${run.reportedKcal} kcal”，口径待核对，暂用公式估算。`);
         if(!met){missing.push(isWalking?`有氧距离、运动时长或坡度不足／超出步行公式范围：${r.id}`:`跑步配速不足／超出平地估算范围：${r.id}`);unsupported=true;continue;}
-        if(run.terrain==='hilly'&&!isWalking){missing.push(`跑步为坡地，平地公式仅作参考，请补充口径明确的App热量：${r.id}`);unsupported=true;}
-        extra=workoutExtra(weight.kg,{low:minutes,high:minutes},met,baseline);method=isWalking?'acsm-walking':'met';basis=isWalking?`ACSM步行公式，速度${(run.km!*60/minutes).toFixed(2)} km/h，坡度${run.activity==='incline'?run.inclinePercent:0}%；按距离和运动时长计算`:`按${Math.round(pace!)}秒/公里在2024平地跑步MET表插值；坡度与地形未单独建模`;
+        if(!swim&&run.terrain==='hilly'&&!isWalking){missing.push(`跑步为坡地，平地公式仅作参考，请补充口径明确的App热量：${r.id}`);unsupported=true;}
+        extra=formula??workoutExtra(weight.kg,moving,met,baseline);
+        method=isWalking?'acsm-walking':'met';
+        basis=swim?.basis??(isWalking?`ACSM步行公式，速度${(run.km!*60/minutes).toFixed(2)} km/h，坡度${run.activity==='incline'?run.inclinePercent:0}%；按距离和运动时长计算`:`按${Math.round(pace!)}秒/公里在2024平地跑步MET表插值；坡度与地形未单独建模`);
+        if(swim?.assumed)assumptions.push('游动占比是估算假设，休息时间不额外计热量。填写实际游动时长后会重新计算。');
         if(run.inclineSource==='assumed')assumptions.push('跑步机未注明单位的坡度按百分比设置估算，可在活动核对中更正；步行公式假设持续行走、未额外扶持减重。');
       }
       const formulaMethod=method==='met'||method==='acsm-walking';
-      const energyMinutes=formulaMethod?{low:minutes,high:minutes}:appMinutes;
+      const energyMinutes=formulaMethod?moving:appMinutes;
       if(!formulaMethod&&appMinutes.high>appMinutes.low)basis+=`；App热量覆盖时长未明，按运动至总时长${appMinutes.low}–${appMinutes.high}分钟范围扣重`;
       const elapsedOnly=!positive(run.minutes)&&!(positive(run.km)&&positive(run.paceSecondsPerKm));
-      if(elapsedOnly)basis+='；仅报告总时长，暂作估算时长，运动时长待核对';
-      const formula=met&&(isWalking||run.terrain!=='hilly')?workoutExtra(weight.kg,{low:minutes,high:minutes},met,baseline):null;
-      const comparison:EnergyWorkout['comparison']=method==='app-active'||method==='app-total'?{app:{method,reportedKcal:method==='app-active'?run.activeKcal!:run.totalKcal!,extra},formula,selected:'app'}:nonnegative(run.reportedKcal)?{app:{method:'app-unknown',reportedKcal:run.reportedKcal,extra:null},formula,selected:'formula'}:undefined;
-      workouts.push({recordId:r.id,revision:r.revision,kind:'run',activity:run.activity??'running',gross:met?{low:met.low*3.5*weight.kg/200*minutes,high:met.high*3.5*weight.kg/200*minutes}:undefined,minutes:energyMinutes,met,method,extra,assumed:elapsedOnly||run.inclineSource==='assumed',basis,comparison});
+      if(elapsedOnly&&!swim)basis+='；仅报告总时长，暂作估算时长，运动时长待核对';
+      const comparison:EnergyWorkout['comparison']=method==='app-active'||method==='app-total'?{app:{method,reportedKcal:method==='app-active'?run.activeKcal!:run.totalKcal!,extra},formula:swim?.assumed?null:formula,selected:'app'}:nonnegative(run.reportedKcal)?{app:{method:'app-unknown',reportedKcal:run.reportedKcal,extra:null},formula,selected:'formula'}:undefined;
+      const gross=met&&(!swim||formulaMethod)?{low:met.low*3.5*weight.kg/200*moving.low,high:met.high*3.5*weight.kg/200*moving.high}:undefined;
+      const assumed=swim?formulaMethod&&swim.assumed:elapsedOnly||run.inclineSource==='assumed';
+      workouts.push({recordId:r.id,revision:r.revision,kind:'run',activity:run.activity??'running',gross,minutes:energyMinutes,met,method,extra,assumed,basis,comparison});
     }
   }
   const civilBounds=dayBounds(date,date,timezone,'calendar');
@@ -421,7 +429,8 @@ export function evaluateExpenditureCalibration(params:{
       else if(!d.activityComplete)excluded='活动待补充';
       else if(!(d.formulaExpenditure??d.expenditure))excluded='缺少消耗估算';
       else if(mid(d.intake.kcal)<Math.max(800,(d.resting??1200)*0.5))excluded='已记摄入过低，请核对是否漏记';
-      return {date:d.date,excluded};
+      const estimatedSwim=!excluded&&d.workouts?.some(w=>w.activity==='swimming'&&w.assumed);
+      return {date:d.date,excluded,...(estimatedSwim?{note:'游泳按总时长暂估'}:{})};
     });
     const validEstimates=days.filter((_,i)=>!sampleDays[i].excluded);
 
