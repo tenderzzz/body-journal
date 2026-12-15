@@ -14,6 +14,15 @@ if [[ ! -d "$APP_PATH" || ( -n "$SOURCE_VERSION" && "$INSTALLED_VERSION" != "$SO
     echo "请先运行 npm run package，或将已下载的安装包放在上述位置。" >&2
     exit 1
   fi
+  CHECKSUMS="$PROJECT_DIR/release/SHA256SUMS.txt"
+  if [[ -f "$CHECKSUMS" ]]; then
+    expected="$(awk '$2=="release/身体手记-mac-arm64.zip" {print $1}' "$CHECKSUMS")"
+    actual="$(/usr/bin/shasum -a 256 "$ZIP")"
+    if [[ -z "$expected" || "${actual%% *}" != "$expected" ]]; then
+      echo "安装包校验未通过。请等 iCloud 下载完同一版本的安装包和校验文件后重试，原应用已保留。" >&2
+      exit 1
+    fi
+  fi
   echo "正在安装身体手记 ${SOURCE_VERSION}…"
   mkdir -p "$APP_DIR"
   stage_dir="$(mktemp -d "$APP_DIR/.bodyjournal-install.XXXXXX")"

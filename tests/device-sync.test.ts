@@ -26,6 +26,7 @@ import {
   type Replica,
 } from '../src/shared/device-sync';
 import { exchange } from '../src/shared/device-exchange';
+import { exchangeVersions } from '../src/shared/device-version';
 import { PhoneJournalModel, stamp, type JournalBridge } from '../src/mobile/journal';
 import { NativeFolder } from '../electron/core/device-folder';
 import { HealthStore } from '../electron/core/store';
@@ -110,9 +111,10 @@ test(
     const deskDir = new NativeFolder(bin, { folder, code, local: path.join(vault, 'attachments') });
     await deskDir.call('create');
     let connected = false;
+    let phoneVersion = { version: '0.9.9', build: '14' };
     const bridge: JournalBridge = {
       async request<T>(args: Record<string, unknown>): Promise<T> {
-        if (args.method === 'identity') return { archive, device: phone, enabled: connected } as T;
+        if (args.method === 'identity') return { archive, device: phone, enabled: connected, ...phoneVersion } as T;
         return JSON.parse(
           execFileSync(phoneBin, [], {
             input: JSON.stringify({ local, folder, code, ...args }),
@@ -137,6 +139,29 @@ test(
     const deskSync = () => exchange({ archive, device: mac }, replica, deskDir);
     connected = true;
     assert.deepEqual((await phoneApp.sync())!.issues, []);
+    // Use the real Swift transport. A map-backed folder accepts all overwrites and
+    // cannot detect a build report accidentally treated like an immutable operation.
+    const macVersion = { archive, device: mac, platform: 'mac' as const, version: '0.9.9' };
+    const firstReport = await exchangeVersions(macVersion, deskDir, await deskDir.list());
+    assert.equal(firstReport.peer?.build, '14');
+    const before = readFileSync(path.join(folder, 'build-' + mac));
+    const upgraded = { ...macVersion, version: '0.9.10' };
+    const secondReport = await exchangeVersions(upgraded, deskDir, await deskDir.list(), firstReport);
+    assert.notDeepEqual(readFileSync(path.join(folder, 'build-' + mac)), before);
+    phoneVersion = { version: '0.9.10', build: '15' };
+    assert.deepEqual((await phoneApp.sync())!.issues, []);
+    assert.equal((await phoneApp.displayIdentity()).peerVersion?.version, upgraded.version);
+    const refreshed = await exchangeVersions(upgraded, deskDir, await deskDir.list(), secondReport,
+      new Date(Date.parse(secondReport.sent!.at) + 3600000));
+    assert.notEqual(refreshed.sent!.at, secondReport.sent!.at);
+    assert.equal(refreshed.peer?.version, phoneVersion.version);
+    assert.equal(refreshed.peer?.build, phoneVersion.build);
+    assert.equal((await deskDir.list()).filter(n => n.startsWith('build-')).length, 2);
+    assert.equal(readFileSync(path.join(folder, 'build-' + phone)).includes('0.9.10'), false);
+    const operation = (await deskDir.list()).find(n => n.startsWith('op-'))!;
+    const original = await deskDir.read(operation);
+    await assert.rejects(() => deskDir.write(operation, original + ' '), /同编号文件/);
+    assert.equal(await deskDir.read(operation), original);
     const blob = path.join(folder, 'img-' + ref.hash),
       held = path.join(dir, 'held-photo');
     renameSync(blob, held);

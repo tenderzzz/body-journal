@@ -215,7 +215,9 @@ final class SyncDirectory {
     let url = root.appendingPathComponent(name)
     try coordinated(url, writing: true) { target in
       if self.fm.fileExists(atPath: target.path) {
-        let mutable = name.hasPrefix("overview-") || name.hasPrefix("library-") || name.hasPrefix("foods-") || name.hasPrefix("purged-")
+        // Each device reuses its encrypted build report across upgrades and hourly refreshes.
+        let mutable = name.hasPrefix("overview-") || name.hasPrefix("library-")
+          || name.hasPrefix("foods-") || name.hasPrefix("purged-") || name.hasPrefix("build-")
         let existing = try self.localBytes(target, limit: mutable ? 1024 * 1024 : data.count + 28)
         if try self.plain(existing, name) == data { return }
         if mutable {
