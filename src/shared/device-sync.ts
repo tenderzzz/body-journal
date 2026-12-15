@@ -92,7 +92,7 @@ export type Replica = { ops: Operation[]; written: string[]; acknowledged: strin
 export const emptyReplica = (): Replica => ({ ops: [], written: [], acknowledged: [], receipts: [] });
 export type Identity = { archive: string; device: string };
 export type Delivery = 'written' | 'acknowledged' | 'receipts';
-export type SyncReport = { issues: string[]; waiting: number; changed: number; at: string };
+export type SyncReport = { pendingPhotos?:number; issues: string[]; waiting: number; changed: number; at: string };
 export const recoveryPattern = /^BJ1\.([a-f0-9-]{36})\.([A-Za-z0-9+/]{43}=)$/;
 export function recoveryParts(code: string) {
   const match = recoveryPattern.exec(code.trim());
@@ -225,6 +225,9 @@ export type RecordSyncInfo = {
   eligible: boolean;
 };
 export type SyncSettings = {
+  lastSuccess?: string;
+  selfReportAt?: string;
+  available?: import('./device-version').PackageInfo;
   peerVersion?: import('./device-version').VersionReport;
   archive?: string;
   device: string;

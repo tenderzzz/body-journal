@@ -27,6 +27,12 @@ try {
   await expect(dialog.getByRole('button',{name:/已选/})).toContainText('448 kcal');
   const summary = dialog.getByRole('button',{name:/已选/});
   await summary.click();
+  const selected=dialog.locator('.meal-picked').filter({hasText:dishes[0]}).first();
+  await selected.getByRole('button',{name:'照上次',exact:true}).click();
+  await selected.getByRole('button',{name:'平常份',exact:true}).click();
+  await selected.getByRole('button',{name:'更新平常份',exact:true}).click();
+  await expect(selected.getByRole('button',{name:'确认设为平常份'})).toBeVisible();
+  await selected.getByRole('button',{name:'取消',exact:true}).click();
   const milk = dialog.getByRole('spinbutton',{name:foodNames[0]+'份量实际用量'});
   const ratio = dialog.getByRole('spinbutton',{name:foodNames[0]+'份量倍数'});
   await ratio.fill('12');
@@ -37,6 +43,20 @@ try {
   await expect(summary).toContainText('664 kcal');
   await dialog.getByRole('button', {name:'保存这餐'}).click();
   await expect(dialog).toHaveCount(0);
+  await page.evaluate(()=>window.health.invoke('record:create',{kind:'training',text:'练胸 卧推',dateLocked:true,
+    occurredAt:new Date(Date.now()-86400000*40).toISOString(),workout:{part:'chest',sets:[10,8,6].map(reps=>({
+      exercise:'杠铃卧推',kg:45,reps,sets:1,confirmed:true,loadBasis:'total'}))}}));
+  await page.getByRole('button',{name:'记训练',exact:true}).first().click();
+  await dialog.locator('.workout-choices button').first().click();
+  await dialog.getByLabel(/第1组次数/).first().fill('11');
+  await dialog.getByRole('button',{name:/第1组完成/}).first().click();
+  await expect(dialog.getByRole('timer')).toBeVisible();
+  await expect(dialog.locator('.set-delta')).toContainText('+1 次');
+  await dialog.getByRole('button',{name:'保存已确认的训练'}).click();
+  await expect(dialog).toHaveCount(0);
+  const sets=await page.evaluate(async()=>(await window.health.invoke('records:list',{limit:30})).items
+    .find(r=>r.kind==='training')?.analysis?.sets);
+  if(sets?.length!==1 || sets[0].reps!==11)throw Error('未确认的组不能计入训练');
   await page.getByRole('navigation').getByRole('button', {name:'能量',exact:true}).click();
   const card = page.getByRole('region', {name:'个人消耗校准参考'});
   for (const width of [860, 1300]) {

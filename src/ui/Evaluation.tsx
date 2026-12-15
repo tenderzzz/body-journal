@@ -1,3 +1,4 @@
+import {PersonalEvaluation} from './PersonalEvaluation';
 import {useState} from 'react';
 import type {EvaluationMetric,EvaluationReport} from '../shared/evaluation';
 type Run=<T=unknown>(action:string,payload?:unknown)=>Promise<T>;
@@ -10,6 +11,7 @@ export function EvaluationPanel({run}:{run:Run}){
   const report=result?.report;
   return <section className="settings-section" aria-label="精度评测">
     <h2>精度评测</h2><p>用包装标签或已知分量作为参考，比较同一批餐食的分析结果。文件只在本机计算，选择文件不会调用模型。</p>
+    <PersonalEvaluation load={()=>run('evaluation:personal')}/>
     <div className="button-row wrap"><button className="button secondary" disabled={busy} onClick={select}>{busy?'正在计算…':'选择评测文件'}</button><button className="text-button" disabled={busy} onClick={async()=>{setError('');try{const file=await run<string|null>('evaluation:exampleSave');if(file)setNotice(`合成示例已保存：${file}`);}catch(e){setError(e instanceof Error?e.message:'示例没有保存。');}}}>保存合成示例</button></div>
     {error&&<p className="inline-error" role="alert">{error}</p>}{notice&&<p className="small muted" role="status">{notice}</p>}
     {report&&<div aria-live="polite"><h3>{report.name}</h3><p className="small muted">{result.filename} · 共 {report.samples} 份样本{report.synthetic?' · 合成数据，只验证流程':''}</p><p className="small muted">有食物参考 {report.references.foodIds} 份；有热量参考 {report.references.kcal} 份；有蛋白质参考 {report.references.protein} 份。未知参考不按零处理。</p>

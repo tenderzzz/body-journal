@@ -1,4 +1,4 @@
-import { useMemo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowLeft,
   ChevronLeft,
@@ -46,6 +46,11 @@ import { LibraryPanel } from './LibraryPanel';
 import { StoragePanel } from './StoragePanel';
 import { usePhoneQuickMeal } from './QuickMealBar';
 import { PhoneDateField } from './PhoneDateField';
+import { personalReport } from '../shared/evaluation';
+import { SyncOverview } from '../ui/SyncOverview';
+import { PersonalEvaluation } from '../ui/PersonalEvaluation';
+import { RepeatTraining, useRepeatTraining } from '../ui/RepeatTraining';
+import { priorSessions, workoutAnalysis, workoutText } from '../shared/repeat-training';
 import { QuickMealPicker } from '../ui/QuickMealPicker';
 import { pickQuickMeal } from '../shared/quick-meals';
 import { FoodLibraryPanel, NutritionLabelCard } from './NutritionScanner';
@@ -206,6 +211,11 @@ function Editor({
   const [photos, select] = useState<number[]>([]),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
+  const previous = useCallback(async () => {
+    const before=atTime(time.slice(0,10),Number(time.slice(11,13)),Number(time.slice(14,16)),r.timezone);
+    return priorSessions((await model.rows()).filter(x=>x.record.kind==='training').map(x=>healthRecord(x.record)),before?Date.parse(before):Date.now());
+  },[time,r.timezone]);
+  const repeat = useRepeatTraining(!base && r.kind==='training',previous);
   const picker = usePhoneQuickMeal(!base && r.kind === 'meal', model);
   const quickDraft = picker.meal;
   const [scanningLabel, setScanningLabel] = useState(false);
@@ -223,7 +233,7 @@ function Editor({
     }
   };
   const save = async () => {
-    if (busy || picker.issue) return;
+    if (busy || picker.issue || repeat.blocked) return;
     setBusy(true);
     setError('');
     try {
@@ -240,11 +250,14 @@ function Editor({
       const useQuick = !base && r.kind === 'meal' && !!quickDraft && quickDraft.ingredients.length > 0;
       let fresh: PhoneRecord = {
         ...r,
-        text: useQuick ? [quickDraft!.generatedText, r.text.trim()].filter(Boolean).join('\n') : r.text,
+        text: repeat.workout ? workoutText(repeat.workout,r.text) : useQuick ? [quickDraft!.generatedText, r.text.trim()].filter(Boolean).join('\n') : r.text,
         occurredAt: instant,
       };
-      if (useQuick) {
-        fresh = await analysis.buildLocalMeal(fresh, quickDraft!.ingredients, quickDraft!.summary);
+      if (repeat.workout) {
+        const result=workoutAnalysis(repeat.workout);
+        fresh.detail=detailOf({...healthRecord(fresh),analysis:result,status:'ready',createdAt:result.at,updatedAt:result.at});
+      } else if (useQuick) {
+        fresh = await analysis.buildLocalMeal(fresh, quickDraft!.ingredients, quickDraft!.summary, picker.recipes());
       } else if (!base) {
         fresh.detail = detailOf({
           ...healthRecord(fresh),
@@ -273,6 +286,7 @@ function Editor({
         }}
       >
         <fieldset disabled={busy}>
+          {!base && r.kind==='training' && <RepeatTraining state={repeat}/>}
           {!base && r.kind === 'meal' && <QuickMealPicker picker={picker} />}
           {r.kind === 'steps' ? (
             <>
@@ -407,7 +421,7 @@ function Editor({
             </div>
           )}
           <label>
-            {r.kind === 'steps' || r.kind === 'body' || quickDraft ? '备注' : '原文'}
+            {r.kind === 'steps' || r.kind === 'body' || quickDraft || repeat.draft ? '备注' : '原文'}
             <textarea
               rows={4}
               maxLength={100000}
@@ -504,7 +518,7 @@ function Editor({
             </div>
           )}
           {error && <p role="alert">{error}</p>}
-          <button type="submit" className="primary" disabled={busy || !!picker.issue}>
+          <button type="submit" className="primary" disabled={busy || repeat.blocked || !!picker.issue}>
             {busy ? '正在保存…' : '保存到本机'}
           </button>
         </fieldset>
@@ -556,7 +570,11 @@ function Pairing({
       <h1>设备同步</h1>
       <p><strong>本机 iPhone {id.version ? formatVersion({version:id.version, build:id.build}) : '版本未知'}</strong>
         <br/>Mac · {peerSummary(id.peerVersion)}</p>
+      <SyncOverview phone version={id.version} build={id.build} peer={id.peerVersion} available={id.peerVersion?.available}
+        paired={!!id.archive} lastSuccess={id.lastSuccess} selfReportAt={id.selfReportAt} report={report} conflicts={conflicts.length}
+        pending={rows.reduce((n,row)=>n+(row.replica?.ops.filter(op=>op.device===id.device && !row.replica!.written.includes(op.id)).length??0),0)}/>
       <ModelSettings models={models} />
+      <PersonalEvaluation load={async()=>personalReport(rows.map(row=>healthRecord(row.record)))}/>
       <FoodLibraryPanel model={model} sync={sync} at={report?.at} />
       <LibraryPanel model={model} sync={sync} at={report?.at} />
       <StoragePanel model={model} refresh={refresh} at={report?.at} />

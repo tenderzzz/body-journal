@@ -2,7 +2,8 @@ import { SwimEditor } from './SwimEditor';
 import { useState } from 'react';
 import type { SetEntry } from '../shared/types';
 import type { Row, PhoneJournalModel } from './journal';
-import type { PhoneAnalysis } from './analysis';
+import { healthRecord,loadCatalog,type PhoneAnalysis } from './analysis';
+import { MealReview } from '../ui/MealReview';
 import { targetLabel } from './models';
 import { canQueue, jobLabels, queueVersion, type AnalysisJob, type PhoneAnalysisQueue } from './analysis-queue';
 import { ingredientAmount, isDishTemplateIngredient } from '../shared/food';
@@ -72,6 +73,8 @@ export function RecordAnalysis({
               <strong>{range(a.macros.kcal)} kcal</strong> · 蛋白质 {range(a.macros.protein)} g
             </p>
           )}
+          {r.kind==='meal' && !activeJob && !!a.ingredients?.length && <MealReview key={r.id+row.revision} record={healthRecord(r)} load={loadCatalog}
+            save={async change=>changed(await service.adjustMeal(row,change))}/>}
           {a.ingredients?.map((i, n) => (
             <div className="food-correction" key={n}>
               <span>

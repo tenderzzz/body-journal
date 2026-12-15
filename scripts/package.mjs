@@ -40,7 +40,11 @@ try{
     const extracted=path.join(staging,'extracted');execFileSync('ditto',['-x','-k',zip,extracted]);
     verifyResources(path.join(extracted,'身体手记.app'));
     writeFileSync('release/SHA256SUMS.txt',execFileSync('shasum',['-a','256',zip],{encoding:'utf8'}));
-    writeFileSync('release/build.json',JSON.stringify({bundle,extractedBundle:path.join(extracted,'身体手记.app'),at:new Date().toISOString(),version:original.version,node:process.version},null,2));
+    const notes=readFileSync('CHANGELOG.md','utf8').split(/^## /m)
+      .find(section=>section.startsWith(original.version+' '))?.split('\n').slice(1).join('\n').trim().slice(0,1200)??'';
+    const iosBuild=readFileSync('ios/App/App.xcodeproj/project.pbxproj','utf8').match(/CURRENT_PROJECT_VERSION = (\d+);/)?.[1];
+    const asarHash=createHash('sha256').update(readFileSync(path.join(bundle,'Contents/Resources/app.asar'))).digest('hex');
+    writeFileSync('release/build.json',JSON.stringify({notes,iosBuild,asarHash,bundle,extractedBundle:path.join(extracted,'身体手记.app'),at:new Date().toISOString(),version:original.version,node:process.version},null,2));
   }
   console.log('v'+original.version+' 已打包，白名单、归档资源和签名校验通过。');
 }finally{

@@ -2,6 +2,7 @@ import {parseAnalysisOutput,finishRecordAnalysis,withActivityOverrides,editActiv
 import {refineQuickMealRecord} from '../../src/shared/quick-meals';
 import {MacReplicas,confirmedPortions,editedPortions,applyPortions} from './device-records';
 import {historyResult,type HistoryResult} from '../../src/shared/personal-library';
+import { adjustMeal, mealLogSchema, withPredictions, type Adjustment, type Recipe } from '../../src/shared/meal-log';
 import {detailOf} from '../../src/shared/record-detail';
 import {heads,type SyncRecord} from '../../src/shared/device-sync';
 import {isPersonalEvidence} from './memory-evidence';
@@ -48,6 +49,7 @@ export function sniffImage(data:Buffer):string {
 function parseJSON<T>(s:unknown):T { return JSON.parse(String(s)) as T; }
 function iso() { return new Date().toISOString(); }
 const recordProgressSchema=z.object({
+  mealLog:mealLogSchema.optional(),
   analysis:storedAnalysisSchema.nullish(),
   analysisPending:z.boolean().optional(),
   analysisError:z.string().max(2000).optional(),
@@ -319,7 +321,7 @@ export class HealthStore {
     const stepAnalysis=activity?{engine:'local' as const,at:iso(),summary:`手动记录 ${activity.steps} 步`,questions:[],assumptions:[],dailyActivity:activity,
       activityOverrides:{dailyActivity:activity}}:null;
     const detail=hydrating&&found?undefined:wire.detail&&{...wire.detail,analysis:normalizeStoredEquipment(wire.detail.analysis)};
-    const received=detail?{analysis:detail.analysis,status:detail.status,followups:detail.followups,analysisPending:detail.pending,dishId:detail.dishId,analysisError:undefined}:{};
+    const received=detail?{mealLog:detail.mealLog,analysis:detail.analysis,status:detail.status,followups:detail.followups,analysisPending:detail.pending,dishId:detail.dishId,analysisError:undefined}:{};
     this.applyingDevice=true;
     try{
       if(!found||restoring){
@@ -371,10 +373,10 @@ export class HealthStore {
     const item=historyResult.parse({id:randomUUID(),record:original.id,revision:original.revision,at:analysis.at,analysis});
     this.setConfig('recordAnalysisHistory',[...(this.getConfig<HistoryResult[]>('recordAnalysisHistory')??[]),item]);
   }
-  applyAnalysis(id:string,value:unknown,engine:Analysis['engine'],expectedRevision:number,manualMeal=false,modelRun?:ModelRun):HealthRecord {
-    return this.transaction(()=>this.applyAnalysisAtomic(id,value,engine,expectedRevision,manualMeal,modelRun));
+  applyAnalysis(id:string,value:unknown,engine:Analysis['engine'],expectedRevision:number,manualMeal=false,modelRun?:ModelRun, recipes?:Recipe[]):HealthRecord {
+    return this.transaction(()=>this.applyAnalysisAtomic(id,value,engine,expectedRevision,manualMeal,modelRun,recipes));
   }
-  private applyAnalysisAtomic(id:string,value:unknown,engine:Analysis['engine'],expectedRevision:number,manualMeal=false,modelRun?:ModelRun):HealthRecord {
+  private applyAnalysisAtomic(id:string,value:unknown,engine:Analysis['engine'],expectedRevision:number,manualMeal=false,modelRun?:ModelRun, recipes?:Recipe[]):HealthRecord {
     const saved=this.record(id), old=refineQuickMealRecord(saved); if(old.revision!==expectedRevision) throw new Error('分析期间记录已修改，本次结果未覆盖新内容，请重新分析。'); if(old.deleted) throw new Error('记录已删除');
     let {a,normalized}=parseAnalysisOutput(old,value,engine);
     // 分析结果里附带的长期记忆（补剂标签、记法、偏好等）：先校验原文依据与数字，再自动保存。
@@ -415,9 +417,16 @@ export class HealthStore {
     }
     const proposed=(a.memories??[]).map(m=>memoryInputSchema.parse({kind:m.kind,text:m.text,startsAt:old.occurredAt,expiresAt:m.kind==='state'?(m.expiresAt??new Date(Date.parse(old.occurredAt)+7*86400000).toISOString()):null,sourceIds:[id],evidence:[old.text.includes(m.text)?{quote:m.text,origin:'record',recordId:id,recordRevision:old.revision+1,at:old.occurredAt}:{quote:'',origin:'unknown'}],active:true,confirmed:false}));
     const {analysis,status}=finishRecordAnalysis(this,old,a,engine,manualMeal,modelRun);
-    const r=this.commitRevision(saved,{...old,...(manualMeal?{userPortions:editedPortions(old,analysis.ingredients??[])}:{}),analysis,analysisPending:false,analysisError:undefined,analysisAttemptedRevision:old.revision+1,status},{skipInvalidate:analysis.memoryReceipt?.map(m=>m.id)??[],userEdit:manualMeal});
+    const r=this.commitRevision(saved,{...old,mealLog:withPredictions(old,analysis,!!old.attachments.length,recipes),...(manualMeal?{userPortions:editedPortions(old,analysis.ingredients??[])}:{}),analysis,analysisPending:false,analysisError:undefined,analysisAttemptedRevision:old.revision+1,status},{skipInvalidate:analysis.memoryReceipt?.map(m=>m.id)??[],userEdit:manualMeal});
     for(const m of proposed) this.saveMemory(m);
     return r;
+  }
+  adjustMeal(id:string,revision:number,change:Adjustment) {
+    const old=this.record(id);
+    if(old.revision!==revision)throw Error('记录已更新，请重新打开后调整。');
+    const next=adjustMeal(old,change,this.catalog);
+    if(!change.remove)next.userPortions=editedPortions(old,next.analysis!.ingredients!);
+    return this.commitRevision(old,next,{userEdit:true});
   }
   recoverSwimmingAnalyses(){
     // The old enum rejected swimming before saving the result. Recover only

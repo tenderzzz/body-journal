@@ -1,3 +1,4 @@
+import { mealLogSchema } from './meal-log';
 import { z } from 'zod';
 import { analysisSchema, MAX_MEAL_INGREDIENTS, setSchema, storedAnalysisSchema, timeSchema } from '../../electron/core/validation';
 import type { HealthRecord } from './types';
@@ -36,6 +37,7 @@ export const detailSchema = z.object({
   analysis: savedAnalysis.nullable(),
   followups: z.array(followup).max(30),
   pending: z.boolean(),
+  mealLog: mealLogSchema.optional(),
   dishId: z.string().max(160).optional(),
   createdAt: timeSchema,
   updatedAt: timeSchema,
@@ -48,6 +50,7 @@ export function detailOf(r: HealthRecord): RecordDetail {
     analysis: r.analysis,
     followups: r.followups ?? [],
     pending: !!r.analysisPending,
+    ...(r.mealLog ? {mealLog:r.mealLog} : {}),
     dishId: r.dishId,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,

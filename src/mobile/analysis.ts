@@ -1,3 +1,4 @@
+import { adjustMeal, withPredictions, type Adjustment, type Recipe } from '../shared/meal-log';
 import { parseAnalysisOutput, finishRecordAnalysis, editActivityAnalysis } from '../../electron/core/record-analysis';
 import { FoodCatalog } from '../../electron/core/nutrition';
 import { recordPrompt } from '../../electron/ai/record-prompt';
@@ -64,6 +65,7 @@ export function healthRecord(r: PhoneRecord): HealthRecord {
     followups: detail?.followups ?? [],
     analysisPending: detail?.pending,
     status: detail?.status ?? (steps || r.kind === 'body' ? 'ready' : 'pending'),
+    mealLog: detail?.mealLog,
     dishId: detail?.dishId,
     source: 'iPhone',
   };
@@ -160,6 +162,7 @@ export class PhoneAnalysis {
     record: PhoneRecord,
     ingredients: Ingredient[],
     summary = '按常吃模板快速录入',
+    recipes?: Recipe[],
   ): Promise<PhoneRecord> {
     const [catalog, library, rawRows, localFoods] = await Promise.all([
       loadCatalog(),
@@ -195,6 +198,7 @@ export class PhoneAnalysis {
     const detail = detailOf({
       ...source,
       analysis,
+      mealLog: withPredictions(source,analysis,false,recipes),
       userPortions: portions,
       status: 'ready',
       analysisPending: false,
@@ -255,6 +259,7 @@ export class PhoneAnalysis {
     });
     const current = {
       ...source,
+      mealLog: withPredictions(source,analysis,images.length>0),
       analysis,
       status,
       analysisPending: false,
@@ -285,6 +290,13 @@ export class PhoneAnalysis {
       ...row.record,
       detail: detailOf({ ...source, analysis, revision: source.revision + 1, updatedAt: new Date().toISOString() }),
     }, stamp(row));
+  }
+  async adjustMeal(row:Row, change:Adjustment) {
+    const source=healthRecord(row.record);
+    const next=adjustMeal(source,change,await loadCatalog());
+    return this.phone.save({...row.record,
+      portions: change.remove ? row.record.portions : editedPortions(source,next.analysis!.ingredients!),
+      detail:detailOf({...next,revision:source.revision+1,updatedAt:new Date().toISOString()})},stamp(row));
   }
   async correct(row: Row, update: { food: number; fraction: number } | { sets: SetEntry[] }) {
     const source = refineQuickMealRecord(healthRecord(row.record)),
@@ -323,6 +335,7 @@ export class PhoneAnalysis {
         portions,
         detail: detailOf({
           ...source,
+          mealLog:withPredictions(source,analysis,false),
           analysis,
           status,
           analysisPending: false,

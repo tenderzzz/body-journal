@@ -3,16 +3,17 @@ import { ChevronDown, Search, X } from 'lucide-react';
 import { FoodCatalog } from '../../electron/core/nutrition';
 import { FOOD_UNIT_NAMES, ingredientAmount, normalizeFoodName } from '../shared/food';
 import {
-  formatIngredientPortion, materializePicks, pickQuickMeal, quickQuantityScale, QUICK_MEAL_RATIOS, scaleQuickIngredient,
+  formatIngredientPortion, recipesForSave, materializePicks, pickQuickMeal, quickQuantityScale, QUICK_MEAL_RATIOS, scaleQuickIngredient,
   type QuickMealItemDraft, type QuickMealOption, type QuickMealPick,
 } from '../shared/quick-meals';
 import type { Food, Range } from '../shared/types';
 import './quick-meal.css';
 
-type MealLibrary = { options: QuickMealOption[]; catalog: FoodCatalog };
+type MealLibrary = { options: QuickMealOption[]; catalog: FoodCatalog; search?:(query:string)=>Promise<Food[]> };
 const emptyLibrary: MealLibrary = { options: [], catalog: new FoodCatalog([]) };
 
 export function useQuickMeal(enabled: boolean, load: () => Promise<MealLibrary>) {
+  const [extras,setExtras] = useState<Food[]>([]);
   const [library, setLibrary] = useState(emptyLibrary);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -32,28 +33,32 @@ export function useQuickMeal(enabled: boolean, load: () => Promise<MealLibrary>)
     return () => { active = false; };
   }, [enabled, load, attempt]);
 
-  const meal = useMemo(() => picks.length ? materializePicks(picks, mealScale, library.catalog) : null,
-    [picks, mealScale, library.catalog]);
+  const catalog=useMemo(()=> extras.length ? new FoodCatalog([...library.catalog.foods,...extras]) : library.catalog,[library,extras]);
+  const meal = useMemo(() => picks.length ? materializePicks(picks, mealScale, catalog) : null,
+    [picks, mealScale, catalog]);
+  function recipes() { return recipesForSave(library.options,picks,meal?.ingredients ?? []); }
   const issue = meal?.issue || meal && (meal.ingredients.length > 40 ? '一餐最多保存 40 项食材，请移除部分食材。'
     : !meal.macros ? '部分食材缺少营养数据，请核对所选餐食。' : '');
   function remove(id: string) {
     setPicks(previous => previous.filter(p => p.id !== id));
     if (picks.length === 1) setMealScale(1);
   }
-  function change(pick: QuickMealPick) {
-    setPicks(previous => previous.map(p => p.id === pick.id ? pick : p));
+  function change(pick: QuickMealPick, promote=false) {
+    setPicks(previous => previous.map(p => p.id === pick.id ? {...pick,promote} : p));
   }
   function add(pick: QuickMealPick) {
     setPicks(previous => previous.some(p => p.id === pick.id) ? previous : [...previous, pick]);
   }
   return { options: library.options, status, reload: () => setAttempt(n => n + 1), picks, mealScale,
-    setMealScale, meal, issue, remove, change, add };
+    setMealScale:(n:number)=>{setMealScale(n);setPicks(prev=>prev.map(p=>({...p,promote:false})));},
+    recipes, meal, issue, remove, change, add, search:library.search,
+    catalog, register:(food:Food)=>{if(!catalog.get(food.id))setExtras(prev=>[...prev,food]);} };
 }
 
 export function useMacQuickMeal(enabled: boolean, run: <T>(action: string, payload?: unknown) => Promise<T>) {
   const load = useCallback(async () => {
     const data = await run<{ options: QuickMealOption[]; catalogFoods: Food[] }>('meal:quickOptions');
-    return { options: data.options, catalog: new FoodCatalog(data.catalogFoods) };
+    return { options: data.options, catalog: new FoodCatalog(data.catalogFoods), search:(query:string)=>run<Food[]>('food:search',{query}) };
   }, [run]);
   return useQuickMeal(enabled, load);
 }
@@ -96,6 +101,62 @@ function PortionControl({ label, value, change, presets = false, item, parentSca
   </div>;
 }
 
+type Picker=ReturnType<typeof useQuickMeal>;
+function RecipeControls({picker,pick,option}:{picker:Picker;pick:QuickMealPick;option:QuickMealOption}) {
+  const [query,setQuery]=useState(''), [results,setResults]=useState<Food[]>([]);
+  const [confirm,ask]=useState(false);
+  const [error,show]=useState('');
+  useEffect(()=>{ ask(false); },[pick,picker.mealScale]);
+  useEffect(()=>{
+    let active=true;
+    setResults([]);show('');
+    if(!query.trim())return;
+    const timer=setTimeout(async()=>{
+      try{
+        const foods=await (picker.search?.(query.trim()) ?? picker.catalog.search(query.trim()));
+        if(active) {
+          const usable=foods.filter(f=>[f.kcal,f.protein,f.carbs,f.fat].every(n=>n!==null)).slice(0,6);
+          setResults(usable);
+          if(!usable.length)show('未找到营养数据完整的食材。');
+        }
+      }catch{if(active)show('查询失败，请重试。');}
+    },170);
+    return ()=>{active=false;clearTimeout(timer);};
+  },[query,picker.search,picker.catalog]);
+  function select(last:boolean) {
+    picker.change({...pickQuickMeal(pick.id,pick.name,last?option.last!.items:option.ingredients),variant:last?'last':'usual'});
+    setQuery('');
+  }
+  const usingLast=pick.variant==='last';
+  const selected=picker.meal?.ingredients.filter(i=>i.quickMealSourceId===pick.id)??[];
+  return <div className="recipe-switch">
+    <div className="journal-toggle">
+      <button type="button" aria-pressed={!usingLast} onClick={()=>select(false)}>平常份</button>
+      <button type="button" disabled={!option.last} aria-pressed={usingLast} onClick={()=>select(true)}>照上次</button>
+    </div>
+    <small>{option.last ? '上次 '+new Date(option.last.at).toLocaleDateString('zh-CN')+' · '+amount(option.last.macros.kcal)+' kcal' : '暂无完整记录'}</small>
+    {option.kind==='dish' && <>
+      <details className="recipe-extra">
+        <summary>加食材</summary>
+        <input type="text" aria-label="搜索加餐食材" placeholder="搜索食材，如牛肉、米饭" value={query} onChange={e=>setQuery(e.target.value)}
+          onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}}/>
+        {results.map(food=><button key={food.id} type="button" onClick={()=>{
+          picker.register(food);
+          const base={name:(food.zh??food.description).slice(0,150),foodId:food.id,grams:{low:100,high:100},assumption:'本次添加食材'};
+          picker.change({...pick,items:[...pick.items,{key:String(pick.items.length),base,scale:1,included:true,exact:true}]});
+          setQuery('');
+        }}>{food.zh??food.description} · {food.kcal} kcal / 100 g</button>)}
+        {error && <small>{error}</small>}
+      </details>
+      {pick.promote ? <p>保存这餐时更新平常份。<button type="button" onClick={()=>picker.change(pick)}>撤销</button></p>
+        : confirm ? <div className="recipe-confirm"><small>{selected.map(i=>i.name+' '+formatIngredientPortion(i)).join('、')}</small>
+          <button type="button" onClick={()=>picker.change(pick,true)}>确认设为平常份</button>
+          <button type="button" onClick={()=>ask(false)}>取消</button></div>
+        : <div><small>仅调整本次</small> <button type="button" disabled={!!picker.issue} onClick={()=>ask(true)}>更新平常份</button></div>}
+    </>}
+  </div>;
+}
+
 export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuickMeal> }) {
   const { options, picks, mealScale, meal, status } = picker;
   const [query, setQuery] = useState('');
@@ -135,7 +196,7 @@ export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuick
               <input type="checkbox" checked={checked} disabled={!option.macros} aria-label={name} onChange={() =>
                 checked ? remove(option.id) : picker.add(pickQuickMeal(option.id, name, option.ingredients))} />
               <span className="meal-option-copy"><strong>{name}</strong>
-                <small>{option.kind === 'food' ? (option.serving ? '标签份量 · ' + option.serving : '份量待核对') : '已记录 ' + option.count + ' 次'}</small>
+                <small>{option.kind === 'food' ? (option.serving ? '标签份量 · ' + option.serving : '份量待核对') : '平常份 · 已记录 ' + option.count + ' 次'}</small>
               </span>
               <span className="meal-energy">{option.macros ? <>{amount(option.macros.kcal)} <small>kcal</small></> : <small>营养待核对</small>}</span>
             </label>;
@@ -151,12 +212,13 @@ export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuick
     {picks.length > 0 && <>
       <button type="button" className="meal-selection" aria-expanded={expanded} aria-controls={detailsId}
         onClick={() => setExpanded(v => !v)}>
-        <span>已选 <b>{picks.length}</b> 项</span>
+        <span>已选 <b>{picks.length}</b> 项 · {picks.some(p=>p.promote)?'将更新平常份':'份量与照上次'}</span>
         <span className="meal-selection-total"><strong aria-live="polite">{macros ? amount(macros.kcal) + ' kcal' : '待核对'}</strong><ChevronDown size={16} /></span>
       </button>
       <div hidden={!expanded} id={detailsId} className="meal-adjustments">
         <PortionControl label="整餐份量" value={mealScale} change={picker.setMealScale} presets />
         {picks.map(pick => {
+          const option=options.find(o=>o.id===pick.id);
           const single = pick.items.length === 1 ? pick.items[0] : undefined;
           function updateItem(key: string, patch: Partial<QuickMealItemDraft>) {
             const items = pick.items.map(item => item.key === key ? { ...item, ...patch } : item);
@@ -167,6 +229,7 @@ export function QuickMealPicker({ picker }: { picker: ReturnType<typeof useQuick
             <div className="meal-picked-title"><strong>{pick.name}</strong>
               <button className="meal-icon" type="button" aria-label={'移除' + pick.name} onClick={() => remove(pick.id)}><X size={16} /></button>
             </div>
+            {option && <RecipeControls picker={picker} pick={pick} option={option}/>}
             <PortionControl label={pick.name + '份量'} value={pick.scale} item={single} parentScale={mealScale * (single?.scale ?? 1)}
               change={(scale, exact = false) => picker.change({ ...pick, scale, items: single ? [{ ...single, exact }] : pick.items })} />
             {pick.items.length > 1 && <details className="meal-items"><summary>单品微调 · {pick.items.filter(i => i.included).length} 项食材</summary>

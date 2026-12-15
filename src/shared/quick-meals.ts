@@ -1,3 +1,4 @@
+import type { Recipe } from './meal-log';
 import { organizeDishFoods } from './dish-foods';
 import { validMemory } from './stats';
 import type { FoodCatalog } from '../../electron/core/nutrition';
@@ -51,6 +52,8 @@ export type QuickMealOption = {
   aliases?: string[];
   latestAt: string;
   count: number;
+  frozen?: boolean;
+  last?: { items: Ingredient[]; macros:Macro; at:string };
   ingredients: Ingredient[];
   macros: Macro | null;
 };
@@ -194,19 +197,47 @@ export function buildQuickMealOptions(params: {
       uses.set(source, ids);
     }
   }
+  // The last meal is chronological. Explicit changes are ordered by when the
+  // user set the default, including when logging a meal for an earlier day.
+  const anchors = new Map<string,Recipe>();
+  for (const r of records) {
+    if (r.deleted || r.kind!=='meal') continue;
+    for (const recipe of r.mealLog?.recipes ?? []) {
+      const prev = anchors.get(recipe.source);
+      if (!prev || (recipe.explicit !== prev.explicit ? recipe.explicit :
+          recipe.explicit ? recipe.at > prev.at : recipe.at < prev.at))
+        anchors.set(recipe.source,recipe);
+    }
+  }
+  const members = (ids:Iterable<string>) => Array.from(ids,key=>byId.get(key))
+    .filter((r):r is HealthRecord => !!r && ready(r))
+    .sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt) || a.id.localeCompare(b.id));
+  function serving(r:HealthRecord, id:string) {
+    const all = r.analysis!.ingredients!;
+    // Never pull a second selected dish or drink into this recipe.
+    const tagged = all.some(i=>i.quickMealSourceId===id);
+    return all.filter(i=>(!tagged || i.quickMealSourceId===id) && !i.excludedFromTotal && i.consumedFraction?.high!==0)
+      .map(normalizeTemplateIngredient);
+  }
+  function lastServing(r:HealthRecord|undefined,id:string) {
+    if (!r) return;
+    const items = serving(r,id);
+    const {macros,unmatched}=catalog.calculate(items);
+    if(macros && !unmatched.length) return {items,macros,at:r.occurredAt};
+  }
   const meals = activeDishes.map((dish): QuickMealOption => {
     const id = 'dish:' + dish.id;
+    const history = members(new Set([...dish.recordIds,...(uses.get(id) ?? [])]));
+    const anchor = anchors.get(id);
+    const first = history.find(r=>!r.analysis?.ingredients?.some(i=>i.quickMealSourceId)) ?? history[0];
     const latest = byId.get(dish.latestRecordId);
-    // A synced template is usable offline. If its local revision is pending, use a ready member of the same dish.
-    const recipe = latest && !ready(latest)
-      ? dish.recordIds.map(key => byId.get(key)).filter((r): r is HealthRecord => !!r && ready(r))
-          .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt))[0]?.analysis?.ingredients
-      : dish.template;
-    const ingredients = (recipe ?? []).filter(item => !item.excludedFromTotal && item.consumedFraction?.high !== 0)
+    const recipe = anchor?.items ?? (first ? serving(first,id) : latest && !ready(latest) ? [] : dish.template);
+    const ingredients = recipe.filter(item=>!item.excludedFromTotal && item.consumedFraction?.high!==0)
       .map(normalizeTemplateIngredient);
+    const last = lastServing(history.at(-1),id);
     const calc = ingredients.length ? catalog.calculate(ingredients) : null;
     return { kind: 'dish', id, name: dish.name, brand: dish.brand, aliases: dish.aliases, latestAt: dish.latestAt,
-      count: new Set([...dish.recordIds, ...(uses.get(id) ?? [])]).size, ingredients,
+      frozen:!!anchor, last, count: new Set([...dish.recordIds, ...(uses.get(id) ?? [])]).size, ingredients,
       macros: calc && !calc.unmatched.length ? calc.macros : null };
   }).sort((a, b) => b.count - a.count || Date.parse(b.latestAt) - Date.parse(a.latestAt) ||
     a.name.localeCompare(b.name, 'zh-CN') || a.id.localeCompare(b.id));
@@ -220,7 +251,7 @@ export function buildQuickMealOptions(params: {
     if (!food.labelBasis && !(food.servingGrams && food.servingGrams > 0)) return option;
     const ingredient = foodPresetToIngredient(food);
     const calc = catalog.calculate([ingredient]);
-    return {...option, serving:foodServingLabel(food), ingredients:[ingredient], macros:calc.unmatched.length ? null : calc.macros};
+    return {...option, last:lastServing(members(uses.get(id) ?? []).at(-1),id), serving:foodServingLabel(food), ingredients:[ingredient], macros:calc.unmatched.length ? null : calc.macros};
   }).sort((a,b) => b.count-a.count || a.name.localeCompare(b.name,'zh-CN') || a.id.localeCompare(b.id));
   return [...meals, ...foods];
 }
@@ -295,6 +326,8 @@ export function materializeQuickMeal(params: {
 
 
 export type QuickMealPick = {
+  variant?: 'usual'|'last';
+  promote?: boolean;
   id: string;
   name: string;
   scale: number;
@@ -303,6 +336,17 @@ export type QuickMealPick = {
 
 export function pickQuickMeal(id: string, name: string, ingredients: Ingredient[]): QuickMealPick {
   return { id, name, scale: 1, items: ingredients.map((base, index) => ({ key: String(index), base, included: true, scale: 1 })) };
+}
+
+export function recipesForSave(options:QuickMealOption[],picks:QuickMealPick[],items:Ingredient[],at=new Date().toISOString()):Recipe[] {
+  return picks.flatMap(pick=>{
+    const option=options.find(o=>o.id===pick.id);
+    if (option?.kind!=='dish' || (option.frozen && !pick.promote)) return [];
+    const selected=items.filter(i=>i.quickMealSourceId===pick.id);
+    if(!selected.length) return [];
+    return [{source:pick.id,at,explicit:!!pick.promote,
+      items:(pick.promote ? selected : option.ingredients).map(normalizeTemplateIngredient)}];
+  });
 }
 
 export function materializePicks(picks: QuickMealPick[], mealScale: number, catalog: FoodCatalog) {
@@ -320,5 +364,8 @@ export function materializePicks(picks: QuickMealPick[], mealScale: number, cata
       return { ...item, base, pickScale: pick.scale };
     });
   });
-  return materializeQuickMeal({ selectedNames: names, items, mealScale, catalog, customText: '' });
+  const meal = materializeQuickMeal({ selectedNames: names, items, mealScale, catalog, customText: '' });
+  const repeated = picks.filter(p=>p.variant==='last').map(p=>p.name);
+  if (repeated.length) meal.summary=('照上次 · '+repeated.join('、')+'。'+(meal.summary==='按常吃模板快速录入'?'沿用上次实际食材和用量。':meal.summary)).slice(0,500);
+  return meal;
 }

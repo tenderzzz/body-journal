@@ -1,4 +1,4 @@
-import { exchangeVersions, type DeviceVersions } from '../../src/shared/device-version';
+import { packageInfo,exchangeVersions, type DeviceVersions } from '../../src/shared/device-version';
 import {PersonalSync} from './personal-library';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -28,7 +28,18 @@ import {
 } from '../../src/shared/storage-cleanup';
 import type { InboxSync } from './inbox';
 
-type Prefs = { versions?: DeviceVersions; device: string; enabled: boolean; folder?: string; archive?: string };
+// The installer records only the project folder on this Mac. Never send the
+// path, build machine details or arbitrary build.json fields to the peer.
+export function availableBuild(profile:string) {
+  try {
+    const dir=readFileSync(path.join(profile,'installer-folder.txt'),'utf8').trim();
+    if(!path.isAbsolute(dir))return;
+    const info=packageInfo.parse(JSON.parse(readFileSync(path.join(dir,'release','build.json'),'utf8')));
+    if(!existsSync(path.join(dir,'release','身体手记-mac-arm64.zip')) || !existsSync(path.join(dir,'release','BodyJournal-iPhone.ipa')))return;
+    return info;
+  } catch {return;}
+}
+type Prefs = { lastSuccess?:{archive:string;at:string}; versions?: DeviceVersions; device: string; enabled: boolean; folder?: string; archive?: string };
 type Secrets = { read: () => Promise<string>; write: (code: string) => Promise<void> };
 export class NativeFolder implements ExchangeFolder {
   private sessionProc?: ReturnType<typeof spawn>;
@@ -200,6 +211,9 @@ export class MacDeviceSync {
       ...this.prefs,
       archive: this.store.deviceRecords.archive,
       report: this.report,
+      available: availableBuild(path.dirname(this.file)),
+      lastSuccess: this.prefs.lastSuccess?.archive===this.store.deviceRecords.archive?this.prefs.lastSuccess?.at:undefined,
+      selfReportAt:this.prefs.versions?.sent?.archive===this.store.deviceRecords.archive?this.prefs.versions?.sent?.at:undefined,
       peerVersion: this.prefs.versions?.peer?.archive === this.store.deviceRecords.archive
         ? this.prefs.versions?.peer : undefined,
       conflicts: replicas.filter((r) => heads(r).length > 1).map((r) => r.ops[0].record.id),
@@ -339,7 +353,10 @@ export class MacDeviceSync {
         if (this.appVersion) {
           try {
             const previous = this.prefs.versions;
-            const versions = await exchangeVersions({ archive, device, platform: 'mac', version: this.appVersion }, dir, files, previous);
+            const {writeFailed,readFailed,...versions} = await exchangeVersions({ archive, device, platform: 'mac', version: this.appVersion,
+              available:availableBuild(path.dirname(this.file)) }, dir, files, previous);
+            if(writeFailed)this.report.issues.push('本机版本写入失败，请检查共享目录权限和空间，再点立即同步。');
+            if(readFailed)this.report.issues.push('未能读取对方版本，请等 iCloud 文件下载后重试。');
             if (versions.sent !== previous?.sent || versions.peer !== previous?.peer) {
               this.prefs.versions = versions;
               this.save();
@@ -366,6 +383,10 @@ export class MacDeviceSync {
           } catch (e) {
             this.report.issues.push('能量和趋势等待更新：' + (e instanceof Error ? e.message : String(e)));
           }
+        }
+        if (!this.report.issues.length && !this.report.waiting) {
+          this.prefs.lastSuccess={archive,at:this.report.at};
+          this.save();
         }
       } finally {
         dir.closeSession();

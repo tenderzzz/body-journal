@@ -31,6 +31,7 @@ export async function exchange(
   listing?: string[],
   purged?: Record<string, { at: string; ops?: string[] }>,
 ): Promise<SyncReport> {
+  const photosWaiting=new Set<string>();
   const report: SyncReport = { at: new Date().toISOString(), changed: 0, waiting: 0, issues: [] };
   const issues = new Set<string>();
   const issue = (e: unknown) => issues.add(e instanceof Error ? e.message : String(e));
@@ -102,6 +103,10 @@ export async function exchange(
             await folder.photo(op.record.id, p, own);
             arrived.push(p);
           } catch (e) {
+            if(!own) {
+              photosWaiting.add(p.hash);
+              report.pendingPhotos=photosWaiting.size;
+            }
             complete = false;
             issue('第 ' + (index + 1) + ' 张照片：' + (e instanceof Error ? e.message : String(e)));
           }

@@ -8,7 +8,16 @@ ZIP="$PROJECT_DIR/release/身体手记-mac-arm64.zip"
 bundle_value() { /usr/libexec/PlistBuddy -c "Print $2" "$1/Contents/Info.plist"; }
 SOURCE_VERSION="$(sed -n 's/^  "version": "\([0-9][0-9.]*\)",$/\1/p' "$PROJECT_DIR/package.json" | head -1)"
 INSTALLED_VERSION="$(bundle_value "$APP_PATH" CFBundleShortVersionString 2>/dev/null || true)"
-if [[ ! -d "$APP_PATH" || ( -n "$SOURCE_VERSION" && "$INSTALLED_VERSION" != "$SOURCE_VERSION" ) ]]; then
+# 同版本复修也比较实际程序内容，避免跳过同号修复包。
+different=0
+if [[ -f "$PROJECT_DIR/release/build.json" && -f "$APP_PATH/Contents/Resources/app.asar" ]]; then
+  new_hash="$(/usr/bin/plutil -extract asarHash raw -o - "$PROJECT_DIR/release/build.json" 2>/dev/null || true)"
+  if [[ -n "$new_hash" ]]; then
+    old_hash="$(/usr/bin/shasum -a 256 "$APP_PATH/Contents/Resources/app.asar")"
+    [[ "${old_hash%% *}" == "$new_hash" ]] || different=1
+  fi
+fi
+if [[ ! -d "$APP_PATH" || "$different" == 1 || ( -n "$SOURCE_VERSION" && "$INSTALLED_VERSION" != "$SOURCE_VERSION" ) ]]; then
   if [[ ! -f "$ZIP" ]]; then
     echo "找不到安装包：$ZIP" >&2
     echo "请先运行 npm run package，或将已下载的安装包放在上述位置。" >&2
@@ -51,4 +60,8 @@ APPLESCRIPT
   fi
   /bin/mv "$candidate" "$APP_PATH"
 fi
+# 仅记录本机安装来源，以便同步页核对同一 iCloud 目录下的更新说明。
+profile="$HOME/Library/Application Support/BodyJournal"
+/bin/mkdir -p "$profile"
+printf '%s\n' "$PROJECT_DIR" > "$profile/installer-folder.txt"
 /usr/bin/open "$APP_PATH"

@@ -1,0 +1,61 @@
+import { z } from 'zod';
+import { setSchema } from '../../electron/core/validation';
+import { baselineKey, inferSession, PART_NAMES } from './exercises';
+import type { Analysis, HealthRecord, SetEntry, TrainingPart } from './types';
+
+export type PriorSession = { id:string; at:string; part:TrainingPart; sets:SetEntry[] };
+export type DraftSet = { prior:SetEntry; kg:string; reps:string; done:boolean; extra?:boolean };
+export type WorkoutDraft = { session:PriorSession; rows:DraftSet[] };
+export const completedWorkout = z.object({
+  part:z.enum(['chest','back','shoulders','legs','mixed','unknown']),
+  sets:z.array(setSchema.extend({confirmed:z.literal(true),sets:z.literal(1),
+    basisSource:z.enum(['auto','reported','manual','unresolved']).optional()})).min(1).max(150),
+}).refine(x=>x.sets.every(s=>s.loadBasis!=='unknown' && (s.loadBasis==='bodyweight'?s.kg===null:s.kg!==null)));
+export type Workout = z.infer<typeof completedWorkout>;
+export function priorSessions(records:HealthRecord[],before=Infinity) {
+  const found = new Map<TrainingPart,PriorSession>();
+  for (const r of records.filter(r=>r.kind==='training' && !r.deleted && r.status==='ready' &&
+    !r.analysisPending && !r.analysisError && !!r.analysis?.sets?.length && Date.parse(r.occurredAt)<before)
+    .sort((a,b)=>Date.parse(b.occurredAt)-Date.parse(a.occurredAt))) {
+    const session = r.analysis!.training ?? inferSession(r.text,r.analysis!.sets);
+    if (session.completion!=='completed' || found.has(session.part)) continue;
+    const sets = r.analysis!.sets!.filter(s=>s.confirmed && s.loadBasis!=='unknown' && !s.classificationNeeded);
+    if (sets.length) found.set(session.part,{id:r.id,at:r.occurredAt,part:session.part,sets});
+  }
+  return [...found.values()];
+}
+export function beginWorkout(session:PriorSession):WorkoutDraft {
+  return {session, rows:session.sets.flatMap(s=>Array.from({length:s.sets},()=>({
+    prior:s, kg:s.kg===null?'':String(s.kg), reps:String(s.reps), done:false,
+  }))).slice(0,150)};
+}
+export function exerciseKey(s:SetEntry) {
+  return [s.exerciseId??s.exercise,baselineKey(s),s.side,s.groupId].join('#');
+}
+export function canConfirm(r:DraftSet) {
+  return (r.prior.loadBasis==='bodyweight' || (r.kg.trim()!=='' && Number.isFinite(+r.kg) && +r.kg>=0 && +r.kg<=1000)) &&
+    Number.isInteger(+r.reps) && +r.reps>=1 && +r.reps<=200;
+}
+export function compareSet(row:DraftSet) {
+  if(!row.done || row.extra || !canConfirm(row)) return row.done && row.extra?'新增组':'';
+  const delta = (n:number,u:string)=>n?(n>0?'+':'')+Number(n.toFixed(2))+' '+u:'';
+  const kg = row.prior.kg===null ? '' : delta(+row.kg-row.prior.kg,'kg');
+  return [kg,delta(+row.reps-row.prior.reps,'次')].filter(Boolean).join(' · ') || '持平';
+}
+export function finishWorkout(draft: WorkoutDraft):Workout | undefined {
+  const done=draft.rows.filter(r=>r.done);
+  if(!done.length || !done.every(canConfirm))return;
+  return completedWorkout.parse({part:draft.session.part,sets:done.map(r=>{
+    const {pain,notes,effort,rir,...identity}=r.prior;
+    return {...identity,sets:1,reps:+r.reps,kg:identity.loadBasis==='bodyweight'?null:+r.kg,confirmed:true};
+  })});
+}
+export function workoutText(w:Workout,notes:string) {
+  return ['已完成'+PART_NAMES[w.part]+'部训练',...w.sets.map(s=>s.exercise+' '+
+    (s.kg===null?'自重':(s.loadBasis==='per_hand'?'单手':'')+s.kg+' kg')+' × '+s.reps+' 次'+
+    (s.setType==='warmup'?'（热身）':s.setType==='drop'?'（递减）':'')),notes.trim()].filter(Boolean).join('\n');
+}
+export function workoutAnalysis(w:Workout):Analysis {
+  return {summary:PART_NAMES[w.part]+'部训练 · 逐组确认 '+w.sets.length+' 组', questions:[],assumptions:[],
+    sets:w.sets,training:{part:w.part,completion:'completed'},engine:'local',at:new Date().toISOString()};
+}

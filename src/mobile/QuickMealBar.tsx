@@ -9,7 +9,8 @@ export function usePhoneQuickMeal(enabled: boolean, model: PhoneJournalModel) {
   const load = useCallback(async () => {
     const [catalog, library, rows, memories] = await Promise.all([loadCatalog(), model.library(), model.rows(), model.mergedFoodMemories()]);
     const records = rows.filter(row => row.record.kind === 'meal').map(row => healthRecord(row.record));
-    const dishes = library?.dishes ?? commonDishesFromRecords(records, []);
+    const local = commonDishesFromRecords(records,library?.definitions ?? [],library?.timezone);
+    const dishes = [...new Map([...(library?.dishes ?? []),...local].map(d=>[d.id,d])).values()];
     const options = buildQuickMealOptions({ dishes, memories, records, catalog });
     return { options, catalog };
   }, [model]);

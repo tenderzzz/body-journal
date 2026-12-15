@@ -1,3 +1,4 @@
+import { SyncOverview } from './SyncOverview';
 import { peerSummary } from '../shared/device-version';
 import { useEffect, useState } from 'react';
 import type {MigrationInventory} from '../../electron/core/personal-library';
@@ -60,6 +61,8 @@ export function DeviceSettings({ version, run, onSource }: { version: string; ru
     <section className="settings-section">
       <h2>iPhone 双向同步</h2>
       <p><strong>本机 Mac {version}</strong><br/>iPhone · {peerSummary(status?.peerVersion)}</p>
+      {status && <SyncOverview version={version} peer={status.peerVersion} available={status.available} paired={!!status.archive}
+        pending={status.pending} conflicts={status.conflicts.length} report={status.report} lastSuccess={status.lastSuccess} selfReportAt={status.selfReportAt}/>}
       <p>
         在 iCloud Drive 选择专用目录。配对后自动补齐历史记录，持续同步新增、修改、删除和恢复。iPhone 可查看
         能量、身体、步数和训练趋势。两端升级后可在下方迁移完整历史。
@@ -71,8 +74,7 @@ export function DeviceSettings({ version, run, onSource }: { version: string; ru
       </details>}
       {status?.archive && (
         <p>
-          {status.enabled ? '已启用' : '已暂停'} · {status.folder?.split('/').at(-1)} · {status.pending}{' '}
-          个待发修改
+          {status.enabled ? '已启用' : '已暂停'} · {status.folder?.split('/').at(-1)}
         </p>
       )}
       <div className="button-row wrap">

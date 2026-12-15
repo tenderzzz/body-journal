@@ -56,7 +56,7 @@ export function stepsForDay(rows: Row[], day: string, excluding?: string) {
       calendarDay(record.occurredAt, record.timezone) === day,
   );
 }
-export type PhoneIdentity = Pick<SyncSettings, 'archive' | 'enabled' | 'device' | 'folder' | 'peerVersion'> & {
+export type PhoneIdentity = Pick<SyncSettings, 'archive' | 'enabled' | 'device' | 'folder' | 'peerVersion' | 'lastSuccess' | 'selfReportAt'> & {
   version?: string; build?: string; incomplete?: boolean; invalidatedDays?: string[];
 };
 export interface JournalBridge {
@@ -121,14 +121,17 @@ export class PhoneJournalModel implements ReplicaStore {
     return this.call<PhoneIdentity>('identity');
   }
   async displayIdentity(): Promise<PhoneIdentity> {
-    const [id, versions, sync, invalidated] = await Promise.all([
+    const [id, versions, sync, invalidated,success] = await Promise.all([
       this.identity(), this.getPersonal<DeviceVersions>('deviceVersions'),
       this.getPersonal<{ incomplete?: boolean }>('lastSync'),
       this.getPersonal<string[]>('invalidatedDays'),
+      this.getPersonal<{archive:string;at:string}>('lastSuccess'),
     ]);
     return {
       ...id,
       peerVersion: versions?.peer?.archive === id.archive ? versions?.peer : undefined,
+      lastSuccess:success && success.archive===id.archive?success.at:undefined,
+      selfReportAt:versions?.sent && versions.sent.archive===id.archive?versions.sent.at:undefined,
       incomplete: sync?.incomplete,
       invalidatedDays: invalidated ?? [],
     };
@@ -585,10 +588,12 @@ export class PhoneJournalModel implements ReplicaStore {
           if (id.version) {
             try {
               const prior = await this.getPersonal<DeviceVersions>('deviceVersions') ?? {};
-              const versions = await exchangeVersions(
+              const {writeFailed,readFailed,...versions} = await exchangeVersions(
                 {archive:id.archive, device:id.device, platform:'iphone', version:id.version, build:id.build},
                 folder, files, prior,
               );
+              if(writeFailed)this.report.issues.push('本机版本写入失败，请检查共享目录权限和空间，再点立即同步。');
+              if(readFailed)this.report.issues.push('未能读取对方版本，请等 iCloud 文件下载后重试。');
               if (prior.sent !== versions.sent || prior.peer !== versions.peer)
                 await this.setPersonal('deviceVersions', versions);
             } catch { this.report.issues.push('设备版本信息等待同步。'); }
@@ -609,6 +614,8 @@ export class PhoneJournalModel implements ReplicaStore {
             ],
           };
         }
+        incomplete=!!this.report?.waiting || !!this.report?.issues.length;
+        if (!incomplete && this.report) await this.setPersonal('lastSuccess',{archive:id.archive,at:this.report.at});
         await this.setPersonal('lastSync', {
           incomplete,
           phase: this.report?.issues.length ? '等待同步重试' : '本次同步已完成',

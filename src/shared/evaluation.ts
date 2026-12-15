@@ -119,3 +119,50 @@ export const EVALUATION_EXAMPLE = {
     ]},
   ],
 };
+
+// Relative units keep grams, millilitres and servings comparable without
+// converting volume to mass. Repeated runs never give a meal extra votes.
+export function personalReport(records: import('./types').HealthRecord[]) {
+  type Group={bias:number[];errors:number[];amounts:number[];meals:Set<string>};
+  const foods=new Map<string,Group>(), models=new Map<string,Group>();
+  const pairs=new Map<string,{photo:number[];text:number[]}>();
+  const meals=new Set<string>();
+  let count=0;
+  const mean=(values:number[])=>average(values)!;
+  function add(groups:Map<string,Group>,label:string,errors:number[],meal:string,quantity:number){
+    const group:Group=groups.get(label)??{bias:[],errors:[],amounts:[],meals:new Set()};
+    group.bias.push(mean(errors));group.errors.push(mean(errors.map(Math.abs)));
+    group.amounts.push(quantity);group.meals.add(meal);groups.set(label,group);
+  }
+  for(const r of records){
+    if(r.deleted || r.kind!=='meal')continue;
+    for(const c of r.mealLog?.checks??[]){
+      const estimates=c.estimates.filter(p=>p.key===c.key);
+      if(!estimates.length || !(c.actual>0)) continue;
+      const first=estimates[0];
+      const error=(p:typeof first)=>(midpoint(p.range)-c.actual)/c.actual;
+      meals.add(r.id);count++;
+      add(foods, first.name+' · '+(first.unit==='serving'?'份':first.unit),estimates.map(error),r.id,c.actual);
+      for(const model of new Set(estimates.map(p=>p.model))){
+        const runs=estimates.filter(p=>p.model===model);
+        add(models,model,runs.map(error),r.id,c.actual);
+        const byPhoto=(value:boolean)=>runs.filter(p=>p.photo===value).map(p=>Math.abs(error(p)));
+        const photo=byPhoto(true),text=byPhoto(false);
+        if(photo.length && text.length){
+          const g=pairs.get(model)??{photo:[] as number[],text:[] as number[]};
+          g.photo.push(mean(photo));g.text.push(mean(text));pairs.set(model,g);
+        }
+      }
+    }
+  }
+  const rows=(groups:Map<string,Group>)=>[...groups].map(([label,g])=>({
+    label,n:g.bias.length,bias:mean(g.bias),error:mean(g.errors),
+  }));
+  return {count,meals:meals.size,foods:rows(foods).sort((a,b)=>b.n-a.n || Math.abs(b.bias)-Math.abs(a.bias)),
+    models:rows(models).sort((a,b)=>a.error-b.error),
+    paired:[...pairs].map(([model,g])=>({model,n:g.photo.length,photo:mean(g.photo),text:mean(g.text)})),
+    stable:[...foods].flatMap(([label,g])=>{
+      const avg=mean(g.amounts);
+      return g.meals.size>=3 && g.amounts.every(n=>Math.abs(n-avg)<=avg*0.1) ? [label] : [];
+    })};
+}
