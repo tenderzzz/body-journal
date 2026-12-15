@@ -50,12 +50,15 @@ export function finishWorkout(draft: WorkoutDraft):Workout | undefined {
     return {...identity,sets:1,reps:+r.reps,kg:identity.loadBasis==='bodyweight'?null:+r.kg,confirmed:true};
   })});
 }
+function sessionName(part:TrainingPart) {
+  return part==='mixed'?'混合训练':part==='unknown'?'力量训练':PART_NAMES[part]+'部训练';
+}
 export function workoutText(w:Workout,notes:string) {
-  return ['已完成'+PART_NAMES[w.part]+'部训练',...w.sets.map(s=>s.exercise+' '+
+  return ['已完成'+sessionName(w.part),...w.sets.map(s=>s.exercise+' '+
     (s.kg===null?'自重':(s.loadBasis==='per_hand'?'单手':'')+s.kg+' kg')+' × '+s.reps+' 次'+
     (s.setType==='warmup'?'（热身）':s.setType==='drop'?'（递减）':'')),notes.trim()].filter(Boolean).join('\n');
 }
 export function workoutAnalysis(w:Workout):Analysis {
-  return {summary:PART_NAMES[w.part]+'部训练 · 逐组确认 '+w.sets.length+' 组', questions:[],assumptions:[],
+  return {summary:sessionName(w.part)+' · 逐组确认 '+w.sets.length+' 组', questions:[],assumptions:[],
     sets:w.sets,training:{part:w.part,completion:'completed'},engine:'local',at:new Date().toISOString()};
 }

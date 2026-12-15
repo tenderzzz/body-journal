@@ -27,6 +27,8 @@ export function PersonalEvaluation({load}:{load:()=>Promise<Report>}) {
         {report.paired.length?report.paired.map(p=><div key={p.model}>{p.model} · {p.n} 对
           <small>带图 {percent(p.photo)} · 纯文字 {percent(p.text)} · 误差{p.photo>p.text?'增加':'减少'} {Number((Math.abs(p.photo-p.text)*100).toFixed(1))} 个百分点</small></div>):
           <small>需要同一食材在同一餐、同一模型下的带图和纯文字结果。只统计实际送入模型的照片。</small>}
+        <h4>可直接套用的餐食</h4>
+        <small>{report.recipes.length?report.recipes.map(r=>r.title+'（'+r.n+' 餐）').join('、'):'至少三次核对整餐，食材相同且每种用量在均值的 ±10% 内，才会推荐本地模板。'}</small>
         <h4>适合固定用量</h4>
         <small>{report.stable.length?report.stable.join('、')+'。这些食材至少核对过三餐，每次用量都在均值的 ±10% 内，可考虑设为平常份。':'暂未发现至少核对三餐且分量稳定的食材。'}</small>
       </>}

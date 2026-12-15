@@ -116,7 +116,11 @@ test('photo comparison pairs the same food, meal and model and excludes unpaired
   assert.equal(stats.models.length,2);
   assert.deepEqual(stats.paired,[{model:'gemini',n:1,text:1/3,photo:0.1}]);
   assert.equal(stats.stable.length,0);
-  assert.equal(personalReport([check,{...check,id:'second'},{...check,id:'third'}]).stable.length,1);
+  const stable=[check,{...check,id:'second'},{...check,id:'third'}];
+  assert.equal(personalReport(stable).stable.length,1);
+  assert.deepEqual(personalReport(stable).recipes,[{title:'麻辣香锅',n:3}]);
+  const incomplete={...stable[0],analysis:{...stable[0].analysis!,ingredients:[food(150),{...food(50),name:'蔬菜'}]}};
+  assert.deepEqual(personalReport([incomplete,...stable.slice(1)]).recipes,[]);
 });
 
 test('repeat training expands sets without silently completing them or copying previous pain or effort',t=>{

@@ -30,6 +30,8 @@ const rice = {
 };
 const now = new Date(),
   at = now.toISOString();
+const allowedPersonalKeys=readFileSync(new URL('../ios/App/App/JournalPlugin.swift',import.meta.url),'utf8')
+  .split('\n').find(line=>line.includes('contains(name)') && line.includes('"lastSync"'))!;
 function rig(archive: string, device = randomUUID()) {
   const rows = new Map<string, string>(),
     settings = new Map<string, string>();
@@ -37,6 +39,8 @@ function rig(archive: string, device = randomUUID()) {
     async request<T>(v: Record<string, unknown>) {
       const id = String(v.id),
         key = String(v.name);
+      if(v.method==='personalGet'||v.method==='personalSet')
+        assert.ok(allowedPersonalKeys.includes(JSON.stringify(key)),'Unsupported iOS storage key: '+key);
       const handle = () => {
         switch (v.method) {
           case 'identity':
@@ -682,4 +686,63 @@ test('offline phone swim estimates and explicit corrections survive reanalysis a
   const cleared = await service.correctSwim(synced,{minutes:null,activeKcal:null});
   assert.equal(workout(cleared).assumed,true);
   assert.ok(cleared.record.detail?.analysis?.activityOverrides?.cleared?.includes('run.minutes'));
+});
+
+test('the phone keeps its last successful checkpoint through a failed sync and only uses supported native keys',async()=>{
+  const p=rig(randomUUID());
+  const bridge=(p.phone as unknown as {bridge:JournalBridge}).bridge;
+  let online=true;
+  const phone=new PhoneJournalModel({async request<T>(v:Record<string,unknown>){
+    if(v.method==='folder'){
+      if(!online)throw Error('offline');
+      return {names:[]} as T;
+    }
+    return bridge.request<T>(v);
+  }});
+  const sync=await phone.sync();
+  assert.deepEqual(sync?.issues,[]);
+  assert.ok(sync?.at);
+  assert.equal((await phone.displayIdentity()).lastSuccess,sync.at);
+  online=false;
+  const offline=await phone.sync();
+  assert.match(offline!.issues[0],/offline/);
+  const status=await phone.displayIdentity();
+  assert.equal(status.lastSuccess,sync.at);
+  assert.equal(status.incomplete,true);
+});
+
+test('a phone estimate retains the selected photo, measured reference and frozen recipe on Mac and accepts a correction back',async t=>{
+  const archive=randomUUID(), p=rig(archive), {folder}=remote();
+  const tmp=mkdtempSync(path.join(tmpdir(),'bj-reference-sync-'));
+  const mac=new HealthStore(tmp,new FoodCatalog(data.foods),path.join(tmp,'inbox'),false);
+  t.after(()=>{mac.close();rmSync(tmp,{force:true,recursive:true});});
+  const macId={archive,device:mac.deviceRecords.device};
+  mac.deviceRecords.bind(archive);
+  const r=record('白米饭');
+  r.photos=[{hash:'a'.repeat(64),bytes:100,mime:'image/jpeg'}];
+  const service=new PhoneAnalysis(p.phone,{async infer(){return response(output);}} as unknown as MobileModels);
+  const first=await p.phone.save(r,null);
+  const predicted=await service.analyze(first,[0]);
+  const corrected=await service.adjustMeal(predicted,{index:0,amount:150,reference:'weighed'});
+  const original=corrected.record.detail!.mealLog!.checks![0].estimates[0];
+  assert.equal(original.range.high,200);
+  assert.equal(original.photo,true);
+  const source='dish:'+randomUUID();
+  const recipe=await service.buildLocalMeal(record('鸡肉饭'),[{...rice,quickMealSourceId:source}],undefined,
+    [{at,source,explicit:true,items:[rice]}]);
+  await p.phone.save(recipe,null);
+  await exchange(p,p.phone,folder);
+  assert.deepEqual((await exchange(macId,mac.deviceRecords,folder)).issues,[]);
+  const saved=mac.record(r.id);
+  assert.equal(saved.userPortions?.[0]?.amount.high,150);
+  assert.equal(saved.mealLog?.checks?.[0].actual,150);
+  assert.equal(saved.mealLog?.checks?.[0].estimates[0].range.high,200);
+  assert.equal(mac.record(recipe.id).mealLog?.recipes?.[0].source,source);
+  mac.adjustMeal(saved.id,saved.revision,{index:0,amount:145,reference:'weighed'});
+  await exchange(macId,mac.deviceRecords,folder);
+  await exchange(p,p.phone,folder);
+  const edited=(await p.phone.row(r.id))!.record;
+  assert.equal(edited.detail!.mealLog!.checks![0].actual,145);
+  assert.equal(edited.detail!.analysis!.ingredients![0].grams.high,145);
+  assert.equal(edited.detail!.mealLog!.checks![0].estimates[0].range.high,200);
 });

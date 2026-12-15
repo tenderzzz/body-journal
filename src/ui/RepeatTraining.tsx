@@ -14,8 +14,9 @@ export function useRepeatTraining(active:boolean,load:()=>Promise<PriorSession[]
     load().then(items=>{if(live)set(items);}).catch(()=>{if(live)show('无法读取历史训练，仍可直接手写。');});
     return ()=>{live=false;};
   },[active,load]);
-  const workout=active && draft ? finishWorkout(draft) : undefined;
-  return {sessions,draft,change,workout,blocked:!!(active && draft && !workout),error};
+  const matchesDate=!draft || sessions.some(s=>s.id===draft.session.id);
+  const workout=active && draft && matchesDate ? finishWorkout(draft) : undefined;
+  return {sessions,draft,change,workout,matchesDate,blocked:!!(active && draft && !workout),error};
 }
 type Controller=ReturnType<typeof useRepeatTraining>;
 function remaining(until:number) {return Math.max(0,Math.ceil((until-Date.now())/1000));}
@@ -59,6 +60,7 @@ export function RepeatTraining({state}:{state:Controller}){
       {!!rest && <button type="button" onClick={()=>start(Date.now()+rest*1000)}>开始计时</button>}
     </div>
     {until>0 && <RestClock key={until} until={until} cancel={()=>start(0)}/>}
+    {!state.matchesDate && <small role="alert">发生时间已变化，请重新选择此前的训练。</small>}
     <small>确认后开始休息。只保存已确认的组，修改数字后需重新确认。</small>
     {draft.session.sets.reduce((n,s)=>n+s.sets,0)>150 && <small>单次最多记录 150 组，已载入前 150 组。</small>}
     {[...groups.values()].map(indices=>{

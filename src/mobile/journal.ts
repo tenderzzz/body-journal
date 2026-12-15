@@ -56,6 +56,7 @@ export function stepsForDay(rows: Row[], day: string, excluding?: string) {
       calendarDay(record.occurredAt, record.timezone) === day,
   );
 }
+type SyncCheckpoint = {incomplete?:boolean; success?:{archive:string;at:string}};
 export type PhoneIdentity = Pick<SyncSettings, 'archive' | 'enabled' | 'device' | 'folder' | 'peerVersion' | 'lastSuccess' | 'selfReportAt'> & {
   version?: string; build?: string; incomplete?: boolean; invalidatedDays?: string[];
 };
@@ -121,16 +122,15 @@ export class PhoneJournalModel implements ReplicaStore {
     return this.call<PhoneIdentity>('identity');
   }
   async displayIdentity(): Promise<PhoneIdentity> {
-    const [id, versions, sync, invalidated,success] = await Promise.all([
+    const [id, versions, sync, invalidated] = await Promise.all([
       this.identity(), this.getPersonal<DeviceVersions>('deviceVersions'),
-      this.getPersonal<{ incomplete?: boolean }>('lastSync'),
+      this.getPersonal<SyncCheckpoint>('lastSync'),
       this.getPersonal<string[]>('invalidatedDays'),
-      this.getPersonal<{archive:string;at:string}>('lastSuccess'),
     ]);
     return {
       ...id,
       peerVersion: versions?.peer?.archive === id.archive ? versions?.peer : undefined,
-      lastSuccess:success && success.archive===id.archive?success.at:undefined,
+      lastSuccess:sync?.success && sync.success.archive===id.archive?sync.success.at:undefined,
       selfReportAt:versions?.sent && versions.sent.archive===id.archive?versions.sent.at:undefined,
       incomplete: sync?.incomplete,
       invalidatedDays: invalidated ?? [],
@@ -298,10 +298,11 @@ export class PhoneJournalModel implements ReplicaStore {
     id: { archive: string; device: string },
     folder: ExchangeFolder,
     files: string[],
+    checkpoint:SyncCheckpoint,
   ) {
     const oldHash = await this.getPersonal<string>('libraryHash');
     await this.setPersonal('lastSync', {
-      phase: '核对历史档案',
+      ...checkpoint,phase: '核对历史档案',
       files: files.length,
       at: new Date().toISOString(),
     });
@@ -532,7 +533,11 @@ export class PhoneJournalModel implements ReplicaStore {
 
         if (!id.enabled || !id.archive) return this.report;
         // Being offline does not make an already migrated local history incomplete.
-        let incomplete = (await this.getPersonal<{incomplete?:boolean}>('lastSync'))?.incomplete ?? false;
+        // Keep success on the native bridge's existing lastSync entry. Each
+        // transient phase preserves the preceding successful checkpoint.
+        const previous=await this.getPersonal<SyncCheckpoint>('lastSync');
+        const checkpoint:SyncCheckpoint={incomplete:previous?.incomplete,
+          success:previous?.success?.archive===id.archive?previous.success:undefined};
         const command = <T>(name: string, args: Record<string, unknown> = {}) =>
           this.call<T>('folder', { args: { command: name, ...args } });
         const folder: ExchangeFolder = {
@@ -550,7 +555,7 @@ export class PhoneJournalModel implements ReplicaStore {
         };
         try {
           await this.backfill(id.archive, id.device);
-          await this.setPersonal('lastSync', { phase: '读取共享目录', at: new Date().toISOString() });
+          await this.setPersonal('lastSync', { ...checkpoint,phase: '读取共享目录', at: new Date().toISOString() });
           let files = await folder.list();
           const purgeSync = await syncPurgeManifests(
             { archive: id.archive, device: id.device },
@@ -561,7 +566,7 @@ export class PhoneJournalModel implements ReplicaStore {
           const removed = await this.applyLocalPurge(purgeSync.merged);
           if (purgeSync.changed) files = await folder.list();
           await this.setPersonal('lastSync', {
-            phase: '接收记录及统计',
+            ...checkpoint,phase: '接收记录及统计',
             files: files.length,
             at: new Date().toISOString(),
           });
@@ -583,7 +588,6 @@ export class PhoneJournalModel implements ReplicaStore {
             files,
             await this.purgedRecords(),
           );
-          incomplete = !!this.report.waiting || !!this.report.issues.length;
           this.report.changed += removed;
           if (id.version) {
             try {
@@ -600,7 +604,7 @@ export class PhoneJournalModel implements ReplicaStore {
           }
           if (viewError) this.report.issues.push(viewError);
           try {
-            await this.personalSync({ archive: id.archive, device: id.device }, folder, files);
+            await this.personalSync({ archive: id.archive, device: id.device }, folder, files,checkpoint);
           } catch (e) {
             this.report.issues.push('历史档案等待同步：' + (e as Error).message);
           }
@@ -614,11 +618,11 @@ export class PhoneJournalModel implements ReplicaStore {
             ],
           };
         }
-        incomplete=!!this.report?.waiting || !!this.report?.issues.length;
-        if (!incomplete && this.report) await this.setPersonal('lastSuccess',{archive:id.archive,at:this.report.at});
+        const incomplete=!!this.report?.waiting || !!this.report?.issues.length;
+        const success=!incomplete && this.report ? {archive:id.archive,at:this.report.at} : checkpoint.success;
         await this.setPersonal('lastSync', {
-          incomplete,
-          phase: this.report?.issues.length ? '等待同步重试' : '本次同步已完成',
+          incomplete,success,
+          phase: incomplete ? '等待同步重试' : '本次同步已完成',
           at: new Date().toISOString(),
           issues: this.report?.issues ?? [],
         });

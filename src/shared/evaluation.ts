@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { itemKey } from './meal-log';
+import { dishNameInfo } from './dishes';
 
 const finite = z.number().finite().min(0).max(1_000_000);
 const range = z.object({low:finite,high:finite}).strict().refine(v=>v.low<=v.high,'估算区间的下限不能大于上限');
@@ -120,6 +122,35 @@ export const EVALUATION_EXAMPLE = {
   ],
 };
 
+// Only recommend a complete recipe if every counted ingredient has an
+// independent reference in at least three repeat servings with the same mix.
+function stableMeals(records:import('./types').HealthRecord[]) {
+  const candidates=new Map<string,{title:string;servings:number[][]}>();
+  for(const r of records){
+    if(r.kind!=='meal' || r.deleted || r.status!=='ready' || r.analysisPending || !r.mealLog?.checks?.length)continue;
+    const items=r.analysis?.ingredients??[];
+    const active=items.flatMap((i,n)=>!i.excludedFromTotal && i.consumedFraction?.high!==0?
+      [{key:itemKey(items,n),item:i}]:[]).sort((a,b)=>a.key.localeCompare(b.key));
+    const name=dishNameInfo(r.text);
+    if(!name || !active.length || active.some(e=>e.item.consumedFraction && e.item.consumedFraction.low!==1))continue;
+    const amounts=active.map(e=>r.mealLog!.checks!.find(c=>c.key===e.key)?.actual);
+    if(!amounts.every((n):n is number=>n!==undefined))continue;
+    const sources=new Set(active.map(e=>e.item.quickMealSourceId));
+    const source=sources.size===1?active[0].item.quickMealSourceId:undefined;
+    const id=JSON.stringify([source??r.dishId??name.key,active.map(e=>[e.key,e.item.productId,e.item.foodId])]);
+    const group=candidates.get(id)??{title:name.name,servings:[] as number[][]};
+    group.servings.push(amounts);candidates.set(id,group);
+  }
+  return [...candidates.values()].flatMap(({title,servings})=>{
+    if(servings.length<3)return [];
+    const stable=servings[0].every((_,i)=>{
+      const mean=average(servings.map(s=>s[i]))!;
+      return servings.every(s=>Math.abs(s[i]-mean)<=mean*0.1);
+    });
+    return stable?[{title,n:servings.length}]:[];
+  });
+}
+
 // Relative units keep grams, millilitres and servings comparable without
 // converting volume to mass. Repeated runs never give a meal extra votes.
 export function personalReport(records: import('./types').HealthRecord[]) {
@@ -158,7 +189,7 @@ export function personalReport(records: import('./types').HealthRecord[]) {
   const rows=(groups:Map<string,Group>)=>[...groups].map(([label,g])=>({
     label,n:g.bias.length,bias:mean(g.bias),error:mean(g.errors),
   }));
-  return {count,meals:meals.size,foods:rows(foods).sort((a,b)=>b.n-a.n || Math.abs(b.bias)-Math.abs(a.bias)),
+  return {count,meals:meals.size,recipes:stableMeals(records),foods:rows(foods).sort((a,b)=>b.n-a.n || Math.abs(b.bias)-Math.abs(a.bias)),
     models:rows(models).sort((a,b)=>a.error-b.error),
     paired:[...pairs].map(([model,g])=>({model,n:g.photo.length,photo:mean(g.photo),text:mean(g.text)})),
     stable:[...foods].flatMap(([label,g])=>{

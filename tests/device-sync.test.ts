@@ -446,6 +446,7 @@ test('eight late photos are checked individually, other records progress and fut
   assert.equal(s.record(id).attachments.length, 3);
   assert.equal(records.get(id)!.receipts.length, 0);
   assert.ok(partial.issues.some((v) => v.includes('第 8 张')));
+  assert.equal(partial.pendingPhotos,5);
   assert.ok(files.has('ack-' + other.id + '-' + mac));
   capacity = 8;
   await sync();

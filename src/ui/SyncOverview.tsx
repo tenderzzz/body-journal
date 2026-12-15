@@ -19,7 +19,7 @@ export function SyncOverview({version,build,phone,peer,available,lastSuccess,sel
       {stale && <small>另一端超过一天未上报。请打开另一端核对本机版本，再点「立即同步」。</small>}
     </>}
     {available ? <div className="journal-line"><b>iCloud 安装包 {available.version}</b>
-      <small>{needsUpdate?'可更新':version===available.version?'本机已是此版本':'已知安装包'} · iPhone 构建 {available.iosBuild}</small></div>
+      <small>{needsUpdate?'可更新':version===available.version && (!phone || build===available.iosBuild)?'本机已是此版本':'已知安装包'} · iPhone 构建 {available.iosBuild}</small></div>
       : <small>{ahead?'另一端版本较新。':''}{phone?'等待 Mac 共享安装包信息。':'未读取到安装包信息，请从项目目录运行安装脚本。'}</small>}
     <details>
       <summary>更新说明与故障处理</summary>
@@ -27,7 +27,7 @@ export function SyncOverview({version,build,phone,peer,available,lastSuccess,sel
       <p>{phone?'用 AltStore 的 My Apps → ＋ 选择项目 release 里的 BodyJournal-iPhone.ipa，用原账号覆盖。Refresh 仅续签。':
         '双击 iCloud 项目里的「打开身体手记.command」。若校验失败，请等安装包和校验文件都下载完成后再运行。'}</p>
       <p>{phone?'仍显示旧版时，先核对 iCloud 文件下载状态和 AltServer 连接，无需卸载。':'iPhone 仍显示旧版时，用 AltStore 的 ＋ 重新选择 IPA。'}</p>
-      <small>待发表示尚未写入共享目录的修改。照片统计来自最近一次检查。同步失败时请查看下方原因，处理后点「立即同步」。</small>
+      <small>待发表示尚未写入共享目录的修改。照片数以本轮检查为准。同步失败时请查看下方原因，处理后点「立即同步」。</small>
     </details>
   </section>;
 }

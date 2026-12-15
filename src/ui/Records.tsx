@@ -18,7 +18,7 @@ type Run=<T=unknown>(action:string,payload?:unknown)=>Promise<T>;
 export function AddRecord({kind,run,onClose,initialText='',activityDate}:{kind:RecordKind;run:Run;onClose:()=>void;initialText?:string;activityDate?:string}){
  const zone=useContext(TimeZoneContext);
  const [type,setType]=useState(kind),[text,setText]=useState(initialText),[time,setTime]=useState(activityDate?`${activityDate}T12:00`:localInput(new Date(),zone)),[dateLocked,setDateLocked]=useState(!!activityDate),[weight,setWeight]=useState(''),[waist,setWaist]=useState(''),[bodyFat,setBodyFat]=useState(''),[images,setImages]=useState<{token:string;preview:string;name:string}[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[savedRecord,setSavedRecord]=useState<HealthRecord|null>(null);
- const previous=useCallback(()=>run<import('../shared/repeat-training').PriorSession[]>('training:previous',{before:inputInstant(time,zone)}),[run,time,zone]);
+ const previous=useCallback(async()=>run<import('../shared/repeat-training').PriorSession[]>('training:previous',{before:inputInstant(time,zone)}),[run,time,zone]);
  const repeat=useRepeatTraining(type==='training'&&!activityDate&&!!time,previous);
  const picker=useMacQuickMeal(type==='meal'&&!activityDate,run),quickMeal=picker.meal;
  const cancel=()=>{if(!savedRecord&&images.length)void run('attachment:discard',{tokens:images.map(i=>i.token)}).catch(()=>{});onClose();};
