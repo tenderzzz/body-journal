@@ -50,7 +50,9 @@ async function verifyFormLayout(bundle) {
     async function capture(name) {
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       await bridge({method:'personalSet',name:'libraryHash',doc:name});
-      for (let i=0;i<100;i++) {
+      // Hosted simulators can take more than ten seconds to encode a
+      // screenshot. Continue only when the host has actually saved it.
+      for (let i=0;i<600;i++) {
         if ((await bridge({method:'personalGet',name:'libraryHash'})).doc === 'captured-'+name) return;
         await new Promise(r=>setTimeout(r,100));
       }
@@ -89,7 +91,7 @@ async function verifyFormLayout(bundle) {
     for (const row of rows) save.run(row.record.id,row.revision,JSON.stringify(row));
     db.exec('COMMIT');
     await open();
-    for (let i=0;i<120;i++) {
+    for (let i=0;i<240;i++) {
       const stage = db.prepare("SELECT value FROM settings WHERE id='libraryHash'").get()?.value;
       if (['journal','meal','energy'].includes(stage)) {
         sim('io',udid,'screenshot','release/iphone-'+stage+'.png');
