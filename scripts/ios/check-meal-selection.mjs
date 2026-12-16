@@ -7,7 +7,10 @@ export async function checkMealSelection(names, foods, capture) {
       if (value) return value;
       await new Promise(resolve => setTimeout(resolve, 40));
     }
-    throw Error('常吃多选界面没有完成操作');
+    const summaryText = document.querySelector('.meal-selection')?.textContent ?? '';
+    const issue = document.querySelector('form [role="alert"]')?.textContent ?? '';
+    throw Error('常吃多选超时 · 选项 ' + document.querySelectorAll('.meal-option input').length +
+      ' · ' + summaryText + ' · ' + issue + ' · ' + predicate.toString().slice(0,140));
   };
   const setInput = (input, value) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
