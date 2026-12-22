@@ -177,7 +177,7 @@ export class AssistantService {
     });
   }
   private async analyzeRecord(id:string):Promise<HealthRecord>{
-    const {r,prompt}=recordPrompt({record:id=>this.store.record(id),records:()=>this.store.records(),foodPresets:at=>this.store.foodPresets(at),commonDishes:at=>this.store.commonDishes(at),catalog:this.store.catalog,timezone:this.store.getSettings().timezone,memoryContext:(purpose,query,at)=>this.store.memoryContext(purpose,query,at)},id);
+    const {r,prompt}=recordPrompt({strengthPlan:r=>this.store.strengthPlan(r),record:id=>this.store.record(id),records:()=>this.store.records(),foodPresets:at=>this.store.foodPresets(at),commonDishes:at=>this.store.commonDishes(at),catalog:this.store.catalog,timezone:this.store.getSettings().timezone,memoryContext:(purpose,query,at)=>this.store.memoryContext(purpose,query,at)},id);
     const response=await this.request(analysisInstructions(r.kind,r.kind==='training'?coachInstructions(this.store.coachProfile(),'训练记录').text:'',this.promptVersion),prompt,r.attachments.slice(0,4).map((_,i)=>this.store.attachmentData(id,i)),this.settings().provider,()=>{});
     if(this.cancelRequested)throw new Error('分析已取消，尚未保存这条结果。');
     const value=parseModelJSON(response.text);

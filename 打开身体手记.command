@@ -10,9 +10,16 @@ SOURCE_VERSION="$(sed -n 's/^  "version": "\([0-9][0-9.]*\)",$/\1/p' "$PROJECT_D
 INSTALLED_VERSION="$(bundle_value "$APP_PATH" CFBundleShortVersionString 2>/dev/null || true)"
 # 同版本复修也比较实际程序内容，避免跳过同号修复包。
 different=0
-if [[ -f "$PROJECT_DIR/release/build.json" && -f "$APP_PATH/Contents/Resources/app.asar" ]]; then
-  new_hash="$(/usr/bin/plutil -extract asarHash raw -o - "$PROJECT_DIR/release/build.json" 2>/dev/null || true)"
-  if [[ -n "$new_hash" ]]; then
+new_hash=""
+if [[ -f "$PROJECT_DIR/release/build.json" ]]; then
+  metadata="$PROJECT_DIR/release/build.json"
+  build_version="$(/usr/bin/plutil -extract version raw -o - "$metadata" 2>/dev/null || true)"
+  new_hash="$(/usr/bin/plutil -extract asarHash raw -o - "$metadata" 2>/dev/null || true)"
+  if [[ -z "$new_hash" || -z "$build_version" || "$build_version" != "$SOURCE_VERSION" ]]; then
+    echo "iCloud 中的版本信息尚未同步完整。请稍后再试，原应用已保留。" >&2
+    exit 1
+  fi
+  if [[ -f "$APP_PATH/Contents/Resources/app.asar" ]]; then
     old_hash="$(/usr/bin/shasum -a 256 "$APP_PATH/Contents/Resources/app.asar")"
     [[ "${old_hash%% *}" == "$new_hash" ]] || different=1
   fi
@@ -47,6 +54,13 @@ if [[ ! -d "$APP_PATH" || "$different" == 1 || ( -n "$SOURCE_VERSION" && "$INSTA
   [[ "$(bundle_value "$candidate" CFBundleIdentifier)" == "local.bodyjournal.personal" ]]
   [[ "$(bundle_value "$candidate" CFBundleShortVersionString)" == "$SOURCE_VERSION" ]]
   /usr/bin/codesign --verify --deep --strict "$candidate"
+  if [[ -n "$new_hash" ]]; then
+    extracted="$(/usr/bin/shasum -a 256 "$candidate/Contents/Resources/app.asar")"
+    if [[ "${extracted%% *}" != "$new_hash" ]]; then
+      echo "安装包内容与本次更新不一致。请等待 iCloud 同步完成，原应用已保留。" >&2
+      exit 1
+    fi
+  fi
   if [[ -d "$APP_PATH" ]]; then
     /usr/bin/osascript - "$APP_PATH" <<'APPLESCRIPT'
 on run argv

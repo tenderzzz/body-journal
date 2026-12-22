@@ -5,6 +5,10 @@ import {historyResult,type HistoryResult} from '../../src/shared/personal-librar
 import { adjustMeal, mealLogSchema, withPredictions, type Adjustment, type Recipe } from '../../src/shared/meal-log';
 import {detailOf} from '../../src/shared/record-detail';
 import {heads,type SyncRecord} from '../../src/shared/device-sync';
+import {strengthCorrection,type ReviewItem} from './strength-review';
+import {localAnalysisSchema} from '../../src/shared/record-detail';
+import {strengthPlan,authoritative} from './strength-journal';
+import {personalRuleTopic,statedRules} from './strength-rules';
 import {isPersonalEvidence} from './memory-evidence';
 import {recordCardio} from '../../src/shared/cardio';
 import {migrateJournalDays} from './day-migration';
@@ -119,7 +123,44 @@ export class HealthStore {
       .sort((a,b)=>a.startsAt.localeCompare(b.startsAt)).reduce((result,m)=>({...result,...detectTrainingNotation(m.text)}),{} as TrainingNotation);
     return {...remembered,...detectTrainingNotation(text)};
   }
-  private localStatus(record:Pick<HealthRecord,'kind'|'text'|'body'>,at:string){return localRecordStatus(record,this.trainingNotation(record.text,at));}
+  strengthPlan(record:Pick<HealthRecord,'text'|'occurredAt'>&Partial<HealthRecord>){
+    return strengthPlan(record,this.records(),this.memoriesAt(new Date(record.occurredAt)),this.exerciseAliases(),this.exerciseRules());
+  }
+  reviewStrength(){
+    const records=this.records().filter(r=>r.kind==='training'&&!r.deleted);
+    const changes:ReviewItem[]=[];
+    const aliases=this.exerciseAliases(),loads=this.exerciseRules();
+    for(const r of records.filter(r=>/递减|\+/.test(r.text))){
+      const replica=this.deviceRecords.get(r.id);
+      if(replica&&heads(replica).length!==1)continue;
+      const c=strengthCorrection(r,strengthPlan(r,records,this.memoriesAt(new Date(r.occurredAt)),aliases,loads));
+      if(c)changes.push(c.item);
+    }
+    return changes.sort((a,b)=>b.day.localeCompare(a.day));
+  }
+  correctStrength(value:unknown){
+    const items=z.array(z.object({id:idSchema,revision:z.number().int().positive(),before:z.string(),after:z.string()})).min(1).max(100).parse(value);
+    if(new Set(items.map(i=>i.id)).size!==items.length)throw Error('核对列表有重复项。');
+    const corrections=items.map(item=>{
+      const old=this.record(item.id),replica=this.deviceRecords.get(item.id);
+      const candidate=strengthCorrection(old,this.strengthPlan(old));
+      if(!candidate||old.revision!==item.revision||candidate.item.before!==item.before||candidate.item.after!==item.after||
+        (replica&&heads(replica).length!==1))throw Error('记录、记法或同步状态已变化，请重新核对。');
+      localAnalysisSchema.parse(candidate.analysis);
+      return {old,analysis:candidate.analysis};
+    });
+    this.backup(path.join(this.root,'backups','before-strength-review-'+Date.now()+'.bodyjournal'));
+    return this.transaction(()=>corrections.map(({old,analysis})=>{
+      const saved=this.commitRevision(old,{...old,analysis},{userEdit:true,preserveStrength:true});
+      return {id:saved.id,revision:saved.revision};
+    }));
+  }
+  private localStatus(record:Pick<HealthRecord,'kind'|'text'|'body'>&Partial<HealthRecord>,at:string){
+    if(record.kind!=='training')return localRecordStatus(record);
+    const {local:analysis}=this.strengthPlan({...record,occurredAt:at});
+    const status:HealthRecord['status']=!analysis?'pending':analysis.questions.length?'needs_info':'ready';
+    return {analysis,status};
+  }
   markAnalysisQueued(id:string){
     const r=this.record(id);if(r.deleted)return;
     this.db.prepare('UPDATE records SET doc=? WHERE id=?').run(JSON.stringify({...r,analysisPending:true,analysisError:undefined}),id);
@@ -214,9 +255,9 @@ export class HealthStore {
       prepared.push({attachment:{name:path.basename(img.name),mime,sha256:hash,file},data});
     }
     let body=e.body??(e.kind==='body'?parseBody(e.text):null); if(body) body=bodySchema.parse(body);
-    const parsed=this.localStatus({kind:e.kind,text:e.text,body},e.occurredAt);if(parsed.analysis)parsed.analysis=normalizeAnalysis(parsed.analysis,e.text,this.exerciseAliases(),this.exerciseRules());
-    if(parsed.analysis) analysisSchema.parse(parsed.analysis);
     const resolved=e.dateLocked?null:resolveRecordDate(e.text,e.occurredAt,e.timezone);
+    const parsed=this.localStatus({kind:e.kind,text:e.text,body},resolved?.occurredAt??e.occurredAt);if(parsed.analysis)parsed.analysis=normalizeAnalysis(parsed.analysis,e.text,this.exerciseAliases(),this.exerciseRules());
+    if(parsed.analysis) analysisSchema.parse(parsed.analysis);
     const r:HealthRecord={id:e.id,kind:e.kind,occurredAt:resolved?.occurredAt??e.occurredAt,capturedAt:e.occurredAt,dateLocked:e.dateLocked,...(resolved?{dateResolution:{originalAt:e.occurredAt,matchedText:resolved.matchedText,dateOnly:resolved.dateOnly}}:{}),...(recoveredTime&&!resolved?{timeSource:'file_modified' as const}:{}),timezone:e.timezone,text:e.text,attachments:prepared.map(p=>p.attachment),body,analysis:parsed.analysis,status:parsed.status,analysisPending:e.kind!=='body'&&(parsed.status!=='ready'||prepared.length>0),revision:1,createdAt:iso(),updatedAt:iso(),deleted:false,source};
     for(const p of prepared) atomicWrite(safePath(this.root,p.attachment.file),p.data);
     atomicWrite(path.join(this.root,'raw',`${e.id}.json`),JSON.stringify({...e,...(recoveredTime?{occurredAt:'',timeRecovery:{source:'file_modified',usedAt:recoveredTime}}:{}),attachments:r.attachments,imageBase64:undefined},null,2));
@@ -274,9 +315,20 @@ export class HealthStore {
     }
     const contentChanged=checked.text!==old.text||JSON.stringify(body)!==JSON.stringify(old.body);
     const formattingOnly=contentChanged&&old.kind==='meal'&&!followup&&old.status==='ready'&&!!old.analysis?.ingredients?.length&&!!old.analysis.macros&&!old.analysis.unmatched?.length&&JSON.stringify(body)===JSON.stringify(old.body)&&!resolved&&Date.parse(checked.occurredAt)===Date.parse(old.occurredAt)&&sameMealDescription(old.text,checked.text);
-    const updated={...old,text:checked.text,occurredAt:resolved?.occurredAt??checked.occurredAt,timeSource:manualDate||resolved?undefined:old.timeSource,dateLocked:manualDate?true:old.dateLocked,dateResolution:manualDate?undefined:resolved?{originalAt:old.occurredAt,matchedText:resolved.matchedText,dateOnly:resolved.dateOnly}:old.dateResolution,body,deleted:changes.deleted??old.deleted,...(contentChanged?this.localStatus({...old,text:checked.text,body},resolved?.occurredAt??checked.occurredAt):{})};
+    const updated={...old,text:checked.text,occurredAt:resolved?.occurredAt??checked.occurredAt,timeSource:manualDate||resolved?undefined:old.timeSource,dateLocked:manualDate?true:old.dateLocked,dateResolution:manualDate?undefined:resolved?{originalAt:old.occurredAt,matchedText:resolved.matchedText,dateOnly:resolved.dateOnly}:old.dateResolution,body,deleted:changes.deleted??old.deleted};
     if(followup)updated.followups=[...(old.followups??[]),{answer:followup.answer,questions:old.analysis?.questions?.length?old.analysis.questions:followup.questions,at:iso(),previousAnalysis:structuredClone(old.analysis??old.followups?.at(-1)?.previousAnalysis)}].slice(-30);
-    if(contentChanged){updated.analysisError=undefined;updated.analysisAttemptedRevision=undefined;updated.analysisPending=old.kind!=='body'&&(!!followup||updated.status!=='ready'||old.attachments.length>0||!!old.analysis&&old.analysis.engine!=='local');}
+    if(contentChanged){
+      updated.analysisError=undefined;
+      updated.analysisAttemptedRevision=undefined;
+      const manual=!!followup&&old.kind==='training'&&old.analysis?.sets?.some(s=>s.basisSource==='manual');
+      const plan=old.kind==='training'&&!manual?this.strengthPlan(updated):undefined;
+      if(plan){
+        updated.analysis=plan.local;
+        updated.status=!plan.local?'pending':plan.local.questions.length?'needs_info':'ready';
+      }else if(!manual)Object.assign(updated,this.localStatus(updated,updated.occurredAt));
+      const resolvedHere=!!plan&&!old.attachments.length&&authoritative(plan,updated);
+      updated.analysisPending=!resolvedHere&&old.kind!=='body'&&(!!followup||updated.status!=='ready'||old.attachments.length>0||!!old.analysis&&old.analysis.engine!=='local');
+    }
     if(contentChanged&&old.analysis?.activityOverrides){
       const overrides=structuredClone(old.analysis.activityOverrides),duration=followup&&old.kind==='training'?strengthDurationMinutes(followup.answer):undefined;
       if(duration!==undefined){overrides.training={...overrides.training,durationMinutes:duration};overrides.cleared=overrides.cleared?.filter(field=>field!=='training.durationMinutes');}
@@ -403,6 +455,8 @@ export class HealthStore {
             if((c.text.match(/\d+(?:\.\d+)?/g)??[]).some(n=>!quoteNums.includes(Number(n))))throw new MemoryCandidateError('分析中的记忆出现了原文未提供的数字，本次未保存。');
             const evidence:NonNullable<Memory['evidence']>=[{quote:c.evidenceQuote,origin:'record',recordId:id,recordRevision:old.revision+1,at:old.occurredAt}];
             const topic=memoryTopic(c.text,c.key),prior=this.memoriesAt(new Date(old.occurredAt)).find(m=>m.topicKey===topic&&m.subject===c.subject&&m.kind==='fact');
+            // These rules are rebuilt from the user's own statements, even when the model is offline.
+            if(personalRuleTopic(topic)||statedRules(c.text).length)continue;
             if(topic==='recording.training_notation'&&!Object.keys(detectTrainingNotation(c.evidenceQuote)).length)throw new MemoryCandidateError('记法更新缺少明确的原话依据，未保存。');
             const content=topic==='recording.training_notation'?mergeTrainingNotation(prior,{text:c.evidenceQuote,evidence}):{text:c.text,evidence};
             const memory=this.saveMemory({kind:'fact',...content,topicKey:topic,subject:c.subject,startsAt:old.occurredAt,expiresAt:null,sourceIds:[...new Set([id,...content.evidence.flatMap(e=>e.recordId?[e.recordId]:[])])],active:true,confirmed:true});
@@ -472,6 +526,10 @@ export class HealthStore {
     for(const m of this.messages()) if(m.sources.some(s=>s.id===id)) this.putMessage({...m,stale:true});
     for(const m of this.memories()) {
       if(skip.has(m.id)||!m.sourceIds.includes(id))continue;
+      if(updatedRecord&&!updatedRecord.deleted&&m.kind==='fact'&&m.confirmed&&m.topicKey?.startsWith('recording.')){
+        const evidence=m.evidence?.filter(e=>e.recordId===id&&e.quote);
+        if(evidence?.length&&evidence.every(e=>updatedRecord.text.includes(e.quote)))continue;
+      }
       if(updatedRecord&&!updatedRecord.deleted&&m.confirmed&&(m.kind==='food'||m.kind==='fact')&&m.autoManaged===undefined){
         const linked=(m.evidence??[]).filter(e=>e.recordId===id&&!!e.quote);
         if(linked.length>0&&linked.every(e=>updatedRecord.text.includes(e.quote)))continue;
@@ -944,6 +1002,7 @@ export class HealthStore {
         const topicIdx=oldIdx<0&&draft.topicKey?currentList.findIndex(m=>memoryTopic(m.text,m.topicKey)===draft.topicKey&&m.kind===draft.kind&&m.subject===draft.subject):-1;
         const idx=oldIdx>=0?oldIdx:topicIdx;
         const old=idx>=0?currentList[idx]:undefined;
+        if(old&&personalRuleTopic(draft.topicKey)&&old.autoManaged!==true)continue;
         if(old&&old.autoManaged===false&&!(old.active&&draft.autoCategory==='preference'&&Date.parse(draft.startsAt)>Date.parse(old.versionStartsAt??old.startsAt)))continue;
         const content={...old,...draft,id:old?.id??randomUUID(),stale:false};
         const comparable=(m:Memory)=>{const {revision,updatedAt,supersedesRevision,...rest}=m;return rest;};

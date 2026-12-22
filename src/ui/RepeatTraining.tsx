@@ -1,6 +1,6 @@
 import { useEffect,useState } from 'react';
 import { baselineLabel,PART_NAMES } from '../shared/exercises';
-import { beginWorkout,canConfirm,compareSet,exerciseKey,finishWorkout,type PriorSession,type WorkoutDraft,type DraftSet } from '../shared/repeat-training';
+import { beginWorkout,canConfirm,roundComplete,compareSet,exerciseKey,finishWorkout,type PriorSession,type WorkoutDraft,type DraftSet } from '../shared/repeat-training';
 import './journal-tools.css';
 
 export function useRepeatTraining(active:boolean,load:()=>Promise<PriorSession[]>) {
@@ -44,15 +44,16 @@ export function RepeatTraining({state}:{state:Controller}){
   const {rows}=draft;
   const groups=new Map<string,number[]>();
   rows.forEach((r,n)=>{const key=exerciseKey(r.prior);groups.set(key,[...(groups.get(key)??[]),n]);});
+  const drops=rows.some(r=>r.prior.setType==='drop');
   const count=rows.filter(r=>r.done).length;
   function patch(n:number,v:Partial<DraftSet>) {
     change({...draft!,rows:rows.map((r,i)=>i===n?{...r,done:false,...v}:r)});
-    if(v.done && rest)start(Date.now()+rest*1000);
+    if(v.done && rest && roundComplete(rows,n))start(Date.now()+rest*1000);
     ask(false);
   }
   function leave(){if(count && !discard){ask(true);return;}change(undefined);start(0);ask(false);}
   return <section className="journal-tool previous-workout">
-    <div className="journal-line"><strong>{PART_NAMES[draft.session.part]} · 已确认 {count} / {rows.length} 组</strong>
+    <div className="journal-line"><strong>{PART_NAMES[draft.session.part]} · 已确认 {count} / {rows.length} {drops?'项':'组'}</strong>
       <button type="button" onClick={leave}>{discard?'确认放弃本次':'换训练'}</button></div>
     <div className="journal-line">
       <label>组间休息 <select value={rest} onChange={e=>{start(0);setRest(+e.target.value);}}>
@@ -61,7 +62,7 @@ export function RepeatTraining({state}:{state:Controller}){
     </div>
     {until>0 && <RestClock key={until} until={until} cancel={()=>start(0)}/>}
     {!state.matchesDate && <small role="alert">发生时间已变化，请重新选择此前的训练。</small>}
-    <small>确认后开始休息。只保存已确认的组，修改数字后需重新确认。</small>
+    <small>{drops?'递减组每轮确认完才开始休息。':'确认后开始休息。'}只保存已确认的内容，修改数字后需重新确认。</small>
     {draft.session.sets.reduce((n,s)=>n+s.sets,0)>150 && <small>单次最多记录 150 组，已载入前 150 组。</small>}
     {[...groups.values()].map(indices=>{
       const s=rows[indices[0]].prior;
@@ -69,10 +70,10 @@ export function RepeatTraining({state}:{state:Controller}){
         <b>{s.exercise}</b><small>{baselineLabel(s)}{s.side==='left'?' · 左侧':s.side==='right'?' · 右侧':''}</small>
         <div className="repeat-row"><small>上次</small><small>本次 kg</small><small>次数</small><small>完成</small></div>
         {indices.map((i,n)=>{
-          const r=rows[i], p=r.prior, label=s.exercise+'第'+(n+1)+'组';
+          const r=rows[i], p=r.prior, stage=p.setType==='drop'&&p.round&&p.dropStage?p.round+'轮 '+p.dropStage+'档':'',label=s.exercise+(stage||'第'+(n+1)+'组');
           return <div className="repeat-row" key={i} data-done={r.done}>
             <div><small>{r.extra?'新增':(p.kg??'自重')+' × '+p.reps}</small>
-            {p.setType==='warmup'&&<small>热身</small>}{p.setType==='drop'&&<small>递减</small>}</div>
+            {p.setType==='warmup'&&<small>热身</small>}{p.setType==='drop'&&<small>{stage||'递减'}</small>}</div>
             {p.loadBasis==='bodyweight'?<small>自重</small>:<input type="number" aria-label={label+'重量'} step="any" inputMode="decimal"
               value={r.kg} onChange={e=>patch(i,{kg:e.target.value})}/>}
             <input type="number" inputMode="numeric" aria-label={label+'次数'} step="any" value={r.reps} onChange={e=>patch(i,{reps:e.target.value})}/>

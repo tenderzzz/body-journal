@@ -50,6 +50,7 @@ import { personalReport } from '../shared/evaluation';
 import { SyncOverview } from '../ui/SyncOverview';
 import { PersonalEvaluation } from '../ui/PersonalEvaluation';
 import { RepeatTraining, useRepeatTraining } from '../ui/RepeatTraining';
+import { StrengthPreview } from '../ui/Strength';
 import { priorSessions, workoutAnalysis, workoutText } from '../shared/repeat-training';
 import { QuickMealPicker } from '../ui/QuickMealPicker';
 import { pickQuickMeal } from '../shared/quick-meals';
@@ -215,6 +216,8 @@ function Editor({
     const before=atTime(time.slice(0,10),Number(time.slice(11,13)),Number(time.slice(14,16)),r.timezone);
     return priorSessions((await model.rows()).filter(x=>x.record.kind==='training').map(x=>healthRecord(x.record)),before?Date.parse(before):Date.now());
   },[time,r.timezone]);
+  const loadPlan = useCallback(()=>analysis.trainingPlan({...r,
+    occurredAt:atTime(time.slice(0,10),Number(time.slice(11,13)),Number(time.slice(14,16)),r.timezone)??r.occurredAt}),[time,r]);
   const repeat = useRepeatTraining(!base && r.kind==='training',previous);
   const picker = usePhoneQuickMeal(!base && r.kind === 'meal', model);
   const quickDraft = picker.meal;
@@ -256,6 +259,9 @@ function Editor({
       if (repeat.workout) {
         const result=workoutAnalysis(repeat.workout);
         fresh.detail=detailOf({...healthRecord(fresh),analysis:result,status:'ready',createdAt:result.at,updatedAt:result.at});
+      } else if(fresh.kind==='training'&&!fresh.photos.length&&(!base||fresh.text!==base.record.text)){
+        fresh=await analysis.buildLocalTraining(fresh,!!base);
+        if(!fresh.detail&&!base)fresh.detail=detailOf(healthRecord(fresh));
       } else if (useQuick) {
         fresh = await analysis.buildLocalMeal(fresh, quickDraft!.ingredients, quickDraft!.summary, picker.recipes());
       } else if (!base) {
@@ -431,11 +437,13 @@ function Editor({
                   ? '为这餐添加备注（可选）'
                   : r.kind === 'meal'
                     ? '吃了什么，大约多少？'
-                    : '写下这条记录…'
+                    : r.kind==='training' ? '肩：\n推肩 16kg 3×10\n飞鸟 9+6+3kg递减组 10+9+8' : '写下这条记录…'
               }
               onChange={(e) => update({ text: e.target.value })}
             />
           </label>
+          {!repeat.draft&&r.kind==='training'&&time&&<StrengthPreview text={r.text} load={loadPlan}
+            append={text=>update({text})} photos={!!r.photos.length}/>}
           {!!r.photos.length && (
             <div className="phone-photos">
               {r.photos.map((p, i) => (

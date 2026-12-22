@@ -88,6 +88,13 @@ async function invoke(action:string,payload:any) {
     case 'calendar:get':return queries.calendar(payload);
     case 'trends:get':return queries.trends(payload);
     case 'profile:get':return {memories:store.memories(),commonDishes:store.commonDishes(),foodCandidates:store.foodCandidates(false)};
+    case 'training:preview':return store.strengthPlan(z.object({text:z.string().max(100000),occurredAt:timeSchema}).parse(payload));
+    case 'training:review':return store.reviewStrength();
+    case 'training:correct':{
+      const corrected=store.correctStrength(payload.items);
+      emit({type:'changed',scopes:['records','overview','energy','profile','trends','messages']});
+      return corrected;
+    }
     case 'training:previous':return priorSessions(store.records(),Date.parse(timeSchema.parse(payload.before)));
     case 'meal:adjust':{
       const result=store.adjustMeal(idSchema.parse(payload.id),z.number().int().positive().parse(payload.revision),adjustmentSchema.parse(payload.change));

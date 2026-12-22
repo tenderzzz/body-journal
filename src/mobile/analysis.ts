@@ -1,5 +1,6 @@
 import { adjustMeal, withPredictions, type Adjustment, type Recipe } from '../shared/meal-log';
-import { parseAnalysisOutput, finishRecordAnalysis, editActivityAnalysis } from '../../electron/core/record-analysis';
+import { strengthPlan, authoritative } from '../../electron/core/strength-journal';
+import { withActivityOverrides, parseAnalysisOutput, finishRecordAnalysis, editActivityAnalysis } from '../../electron/core/record-analysis';
 import { FoodCatalog } from '../../electron/core/nutrition';
 import { recordPrompt } from '../../electron/ai/record-prompt';
 import { parseModelJSON } from '../../electron/ai/transport';
@@ -137,6 +138,7 @@ function context(
       memoriesAt(at)
         .filter((m) => m.kind === 'food' && m.food && validMemory(m, at))
         .map((m) => m.food!),
+    strengthPlan: (source:HealthRecord) => strengthPlan(source,records,memoriesAt(new Date(source.occurredAt)),lib?.aliases,lib?.rules),
     memoryContext: (purpose: 'meal' | 'training', query: string, at: Date) =>
       selectMemories(memoriesAt(at), purpose, query, at),
   };
@@ -157,6 +159,24 @@ export class PhoneAnalysis {
     const request = this.run(row, photos, target).finally(() => this.pending.delete(row.record.id));
     this.pending.set(row.record.id, request);
     return request;
+  }
+  async trainingPlan(record: PhoneRecord) {
+    const [library,rows]=await Promise.all([this.phone.library(),this.phone.rows()]);
+    const records=rows.filter(x=>x.record.kind==='training'&&!x.record.deleted&&x.record.id!==record.id)
+      .map(x=>healthRecord(x.record));
+    return context(new FoodCatalog([]),records,library,record.timezone).strengthPlan(healthRecord(record));
+  }
+  async buildLocalTraining(record:PhoneRecord, editing=false):Promise<PhoneRecord>{
+    if(record.kind!=='training'||record.deleted||record.photos.length)return record;
+    const source=healthRecord(record);
+    const plan=await this.trainingPlan(record);
+    if(!plan.local?.sets?.length&&!plan.local?.questions.length)return record;
+    if(!authoritative(plan,source)&&!plan.local.questions.some(q=>/轮|档|实际重量|用了多少重量|递减组/.test(q)))return record;
+    const analysis=withActivityOverrides(plan.local,source.analysis?.activityOverrides);
+    const now=new Date().toISOString();
+    return {...record,detail:detailOf({...source,analysis,status:analysis.questions.length?'needs_info':'ready',
+      analysisPending:false,revision:source.revision+(editing?1:0),
+      createdAt:record.detail?.createdAt??now,updatedAt:now})};
   }
   async buildLocalMeal(
     record: PhoneRecord,
@@ -217,10 +237,10 @@ export class PhoneAnalysis {
       source = refineQuickMealRecord(healthRecord(r));
     if (r.deleted || !['meal', 'training'].includes(r.kind)) throw Error('请选择一条有效餐食或训练记录。');
     const [catalog, library, rawRows, localFoods] = await Promise.all([
-      loadCatalog(),
+      r.kind==='training'?new FoodCatalog([]):loadCatalog(),
       this.phone.library(),
       this.phone.rows(),
-      this.phone.personalFoods(),
+      r.kind==='training'?[]:this.phone.personalFoods(),
     ]);
     const records = rawRows.map((x) => healthRecord(x.record));
     const indices = [...new Set(photos)];
@@ -250,7 +270,8 @@ export class PhoneAnalysis {
       target,
     );
     const { a } = parseAnalysisOutput(input, parseModelJSON(reply.text), reply.provider);
-    // Model-proposed memories need supporting evidence. A phone analysis may read confirmed memories.
+    // Only first-party text is used for strength rules. Rebuild from synced raw records,
+    // including offline answers, without trusting model-supplied preferences.
     a.memoryChanges = [];
     const { analysis, status } = finishRecordAnalysis(data, input, a, reply.provider, false, {
       provider: reply.provider,
@@ -322,7 +343,7 @@ export class PhoneAnalysis {
             : i,
         ),
       };
-    } else changes = { sets: update.sets };
+    } else changes = { sets: update.sets,questions:[],summary:'已手动核对训练组次。' };
     const [catalog, lib] = await Promise.all([loadCatalog(), this.phone.library()]),
       data = context(catalog, [source], lib, source.timezone);
     const { a } = parseAnalysisOutput(source, { ...prior, ...changes }, 'local');
@@ -361,8 +382,7 @@ export class PhoneAnalysis {
           previousAnalysis: r.analysis ?? undefined,
         },
       ];
-    return this.phone.save(
-      {
+    const next = {
         ...row.record,
         text: nextText,
         detail: detailOf({
@@ -373,8 +393,8 @@ export class PhoneAnalysis {
           followups,
           analysisPending: true,
         }),
-      },
-      stamp(row),
-    );
+      };
+    const updated=r.kind==='training'&&!r.analysis?.sets?.some(s=>s.basisSource==='manual')?await this.buildLocalTraining(next):next;
+    return this.phone.save(updated,stamp(row));
   }
 }

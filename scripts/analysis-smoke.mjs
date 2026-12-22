@@ -13,7 +13,7 @@ try{
  const store=new HealthStore(vault,new FoodCatalog([]),path.join(vault,'inbox'),false),now=new Date().toISOString();
  store.setSettings({...store.getSettings(),provider:'deepseek',deepseekBudget:100});
  for(let i=0;i<13;i++)store.importEnvelope({version:1,id:`synthetic-batch-${String(i).padStart(2,'0')}`,kind:'note',occurredAt:now,text:`合成队列记录 ${i}`,timezone:'Asia/Shanghai'});
- const training=store.importEnvelope({version:1,id:'synthetic-followup-training',kind:'training',occurredAt:now,text:'合成训练：卧推 20kg 3x8',timezone:'Asia/Shanghai'}).record;
+ const training=store.importEnvelope({version:1,id:'synthetic-followup-training',kind:'training',occurredAt:now,text:'合成训练：卧推 20kg 3x8\n另有一项未注明的训练',timezone:'Asia/Shanghai'}).record;
  store.applyAnalysis(training.id,{summary:'合成待确认训练',questions:['这次训练完成了吗？'],training:{part:'chest',completion:'unknown'},sets:[]},'deepseek',training.revision);
  store.close();
  app=await _electron.launch({executablePath:process.env.BODYJOURNAL_APP??electron,args:process.env.BODYJOURNAL_APP?[]:[process.cwd()],env:{...process.env,HEALTH_TEST_VAULT:vault,HEALTH_DEMO:'0'},timeout:30000});
@@ -57,7 +57,7 @@ try{
  await page.getByRole('button',{name:'回答待补充问题',exact:true}).click();
  let modal=page.getByRole('dialog');
  await modal.getByLabel('回答待补充问题',{exact:true}).fill('已完成，今天训练40分钟。');
- await modal.getByRole('button',{name:'保存并重新分析',exact:true}).click();
+ await modal.getByRole('button',{name:'保存并更新训练',exact:true}).click();
  await expect(modal.locator('[aria-label="记录分析状态"]')).toContainText('补充已经保存，无需再次输入');
  await expect(modal.getByRole('alert')).toContainText('网络');
  await expect(modal.locator('.original-text')).toContainText('已完成，今天训练40分钟。');
@@ -110,7 +110,8 @@ try{
   await expect(modal.locator('[aria-label="记录分析状态"]')).toContainText('补充已保存并加入分析队列');await expect(modal.getByLabel('回答待补充问题',{exact:true})).toHaveValue('');await expect(modal.locator('.original-text')).toContainText(answer);
  }
  await modal.getByRole('button',{name:'关闭',exact:true}).click();await page.locator('.record-row').filter({hasText:'合成训练：卧推 20kg 3x8'}).click();modal=page.getByRole('dialog');
- await modal.getByLabel('回答待补充问题',{exact:true}).fill('再补充：今天力量训练42分钟');await modal.getByRole('button',{name:'保存并重新分析',exact:true}).click();await expect(modal.locator('[aria-label="记录分析状态"]')).toContainText('补充已保存并加入分析队列');await modal.getByRole('button',{name:'关闭',exact:true}).click();
+ await modal.getByText('补充训练说明（可选）',{exact:true}).click();
+ await modal.getByLabel('回答待补充问题',{exact:true}).fill('再补充：今天力量训练42分钟');await modal.getByRole('button',{name:'保存并更新训练',exact:true}).click();await expect(modal.locator('[aria-label="记录分析状态"]')).toContainText('补充已保存并加入分析队列');await modal.getByRole('button',{name:'关闭',exact:true}).click();
  await page.getByRole('navigation').getByRole('button',{name:'助理',exact:true}).click();await expect(page.locator('[aria-label="批量分析进度"]')).toContainText('排队 2 条');
  await app.evaluate(()=>{globalThis.syntheticAnalysis.hold=false;});await expect(batch).toContainText('共 3 条，已完成 3 条');
  const queued=await page.evaluate(async()=>{const s=await window.health.invoke('snapshot');return s.records.filter(r=>r.text.includes('合成餐食补充回归')||r.id==='synthetic-followup-training');});

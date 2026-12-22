@@ -5,6 +5,7 @@ import { mealLabel, mealSlot } from '../../src/shared/meals';
 import { analysisSchema, MAX_MEAL_INGREDIENTS, runSchema, dailyActivitySchema } from './validation';
 import { localAnalysisSchema } from '../../src/shared/record-detail';
 import { normalizeModelOutput } from '../ai/model-output';
+import { reconcileStrength, type StrengthPlan } from './strength-journal';
 import { parseTraining } from './parser';
 import { FoodCatalog } from './nutrition';
 export type AnalysisContext = {
@@ -13,6 +14,7 @@ export type AnalysisContext = {
   foodPresets(at: Date): FoodPreset[];
   exerciseAliases(): ExerciseAlias[];
   exerciseRules(): ExerciseRules;
+  strengthPlan?(source:HealthRecord): StrengthPlan;
 };
 // Model output cannot replace user corrections, including fields explicitly cleared.
 export function withActivityOverrides<
@@ -144,6 +146,14 @@ export function finishRecordAnalysis(
   manualMeal = false,
   modelRun?: ModelRun,
 ) {
+  if(engine!=='local'&&old.kind==='training'&&context.strengthPlan){
+    const plan=context.strengthPlan(old);
+    if(plan.local?.sets?.length||a.sets?.length||/递减/.test(old.text)){
+      const result=reconcileStrength(old,{...a,engine,at:new Date().toISOString()},plan);
+      a=withActivityOverrides({...a,sets:result.sets,questions:result.questions,summary:result.summary,
+        training:result.training,run:result.run,assumptions:result.assumptions},old.analysis?.activityOverrides);
+    }
+  }
   // 明确说“和某天哪一餐一样”时，食材与分量整份复制，本地重新计算营养；模型的临时估算不采用。
   const changedPortion =
     engine !== 'local' &&

@@ -121,6 +121,17 @@ try {
   });
   await iphone.goto('https://journal.test/');
   await iphone.evaluate(checkRecordForms);
+  await iphone.getByRole('button', {name:'记训练',exact:true}).click();
+  await iphone.getByLabel('原文').fill('肩：\n哑铃推肩 14kg 3x9\n飞鸟 9+6+3kg递减组 11+9+7');
+  const preview=iphone.locator('.strength-preview');
+  await expect(preview).toContainText('按轮记录');
+  for(const name of ['飞鸟指侧平举','哑铃按单只','递减按轮'])
+    await preview.getByRole('button',{name,exact:true}).click();
+  await expect(preview).toContainText('6 个非热身组');
+  await expect(preview).toContainText('第1轮各 11 次，第2轮各 9 次，第3轮各 7 次');
+  await expect(preview.locator('.strength-question')).toHaveCount(0);
+  if(await iphone.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('训练预览超出手机屏幕');
+  await iphone.locator('button.back').click();
   if (process.env.BODYJOURNAL_SCREENSHOT)
     await iphone.screenshot({ path: process.env.BODYJOURNAL_SCREENSHOT.replace('.png', '-home.png') });
   await iphone.getByRole('button', { name: '记一餐', exact: true }).click();

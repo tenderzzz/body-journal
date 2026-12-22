@@ -1,3 +1,4 @@
+import {fields,strengthSources,statedRules,shortTerm} from './strength-rules';
 import {isPersonalEvidence} from './memory-evidence';
 import { createHash } from 'node:crypto';
 import type { HealthRecord, Memory } from '../../src/shared/types';
@@ -34,7 +35,8 @@ export function automaticMemories(records:HealthRecord[],existing:Memory[]=[],di
   if(r.kind==='meal'&&!namedIds.has(r.id)&&r.analysis?.ingredients?.length&&!r.analysis.unmatched?.length){const k=r.analysis.ingredients.map(ingredientIdentity).sort().join('|');const list=meals.get(k)??[];list.push(r);meals.set(k,list);}
   for(const rawSentence of sentences(r.text)) {
    const sentence=preferenceStatement(rawSentence);if(!sentence||!isPersonalEvidence(r.text,sentence))continue;
-   if(isTrainingNotationLine(sentence)){notationStatements.push({record:r,text:sentence});continue;}
+   if(isTrainingNotationLine(sentence)){if(shortTerm.test(sentence))continue;notationStatements.push({record:r,text:sentence});continue;}
+   if(r.kind==='training'&&statedRules(sentence).length)continue;
    // 补充说明和问答碎片不是长期偏好，避免把“补充：是的；自重”这类句子存成记忆。
    if(/^(补充|更正|纠正)[：:]/.test(rawSentence)||/^(是的|对的|可以|没错|只有|都是)/.test(sentence))continue;
    // Save the user's own words, never infer a preference from one meal or one load.
@@ -45,6 +47,12 @@ export function automaticMemories(records:HealthRecord[],existing:Memory[]=[],di
  // An aggregate describes the latest evidence, not the oldest record in its sample.
  // Using the oldest timestamp lets a future weight or meal portion leak into past analyses.
  const make=(refs:HealthRecord[],autoKey:string,autoCategory:Memory['autoCategory'],text:string,extra:Partial<Draft>={}):Draft=>({kind:'habit',text:text.length>1800?text.slice(0,1780)+'…完整内容见依据。':text,startsAt:refs.at(-1)!.occurredAt,versionStartsAt:refs.at(-1)!.occurredAt,expiresAt:null,sourceIds:refs.map(r=>r.id),sourceRevisions:evidence(refs),active:true,confirmed:false,autoManaged:true,autoKey,autoCategory,...extra});
+ for(const [field,sources] of strengthSources(active)){
+  const topicKey=fields[field],latest=sources.at(-1)!;
+  const refs=sources.map(s=>s.record);
+  const citations=sources.map(({record,rule})=>({quote:rule.quote,origin:'record' as const,recordId:record.id,recordRevision:record.revision,at:record.occurredAt}));
+  drafts.push(make(refs,'preference:'+key(topicKey),'preference',latest.rule.text,{kind:'fact',confirmed:true,topicKey,evidence:citations}));
+ }
  const notationTopic='recording.training_notation';
  const manualNotation=existing.find(m=>m.kind==='fact'&&m.confirmed&&!m.subject&&memoryTopic(m.text,m.topicKey)===notationTopic&&m.autoManaged===false);
  const cutoff=manualNotation?Date.parse(manualNotation.versionStartsAt??manualNotation.startsAt):-Infinity;

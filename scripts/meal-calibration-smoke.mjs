@@ -57,6 +57,17 @@ try {
   const sets=await page.evaluate(async()=>(await window.health.invoke('records:list',{limit:30})).items
     .find(r=>r.kind==='training')?.analysis?.sets);
   if(sets?.length!==1 || sets[0].reps!==11)throw Error('未确认的组不能计入训练');
+  await page.evaluate(()=>window.health.invoke('record:create',{kind:'training',dateLocked:true,
+    occurredAt:new Date(Date.now()-86400000*50).toISOString(),
+    text:'肩：\n哑铃推肩 13kg 3x8\n补充：哑铃都是单只重量，飞鸟就是哑铃侧平举，递减组每档次数都一样'}));
+  await page.getByRole('button',{name:'记训练',exact:true}).first().click();
+  await dialog.getByLabel('记录内容').fill('肩：\n哑铃推肩 14kg 3x9\n飞鸟 9+6+3kg递减组 11+9+7');
+  await expect(dialog.locator('.strength-preview')).toContainText('6 个非热身组');
+  await expect(dialog.locator('.strength-preview')).toContainText('第1轮各 11 次，第2轮各 9 次，第3轮各 7 次');
+  await expect(dialog.locator('.strength-question')).toHaveCount(0);
+  await dialog.getByText('核对历史组次',{exact:true}).click();
+  await expect(dialog.locator('.strength-review')).toContainText('没有找到可直接核对的差异');
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();
   await page.getByRole('navigation').getByRole('button', {name:'能量',exact:true}).click();
   const card = page.getByRole('region', {name:'个人消耗校准参考'});
   for (const width of [860, 1300]) {

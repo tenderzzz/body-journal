@@ -746,3 +746,35 @@ test('a phone estimate retains the selected photo, measured reference and frozen
   assert.equal(edited.detail!.analysis!.ingredients![0].grams.high,145);
   assert.equal(edited.detail!.mealLog!.checks![0].estimates[0].range.high,200);
 });
+
+test('phone learns training notation from local records before sync and rejects repeated model questions', async () => {
+  const {phone}=rig(randomUUID());
+  const previous=record('肩：\n哑铃推肩 14kg 3x8\n补充：哑铃都是单只重量，飞鸟就是哑铃侧平举，递减组每档次数都一样','training');
+  previous.occurredAt=new Date(+now-86400000*10).toISOString();
+  let calls=0;
+  const service=new PhoneAnalysis(phone,{async infer(_:string,prompt:string){
+    calls++;
+    const req=JSON.parse(prompt);
+    assert.equal(req.trainingRules.dropRounds,true);
+    assert.ok(req.trainingHistory.some((h:{id:string})=>h.id===previous.id));
+    assert.equal(req.foodCatalog,undefined);
+    return response({summary:'请补充组数',questions:['递减组做了几轮？','哑铃算总重吗？'],assumptions:[],
+      sets:[{exercise:'哑铃飞鸟',kg:9,sets:3,reps:11,confirmed:false,loadBasis:'unknown'}]});
+  }});
+  await phone.save(await service.buildLocalTraining(previous),null);
+  const input=record('肩：\n哑铃推肩 15kg 3x8\n飞鸟 9+6+3kg递减组 11+9+7','training');
+  const local=await service.buildLocalTraining(input);
+  assert.equal(calls,0);
+  assert.equal(local.detail?.pending,false);
+  assert.equal(local.detail?.status,'ready');
+  const saved=await phone.save(local,null);
+  const analyzed=await service.analyze(saved,[]);
+  assert.equal(calls,1);
+  assert.deepEqual(analyzed.record.detail?.analysis?.questions,[]);
+  assert.deepEqual(analyzed.record.detail?.analysis?.sets?.filter(s=>s.round).map(s=>s.reps),[11,11,11,9,9,9,7,7,7]);
+  const missing=await service.buildLocalTraining(record('杠铃卧推 3x8','training'));
+  const fixed=await service.followup(await phone.save(missing,null),'35kg');
+  assert.equal(fixed.record.detail?.analysis?.sets?.[0].kg,35);
+  assert.equal(fixed.record.detail?.pending,false);
+  assert.equal(calls,1);
+});

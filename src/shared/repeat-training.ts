@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { setSchema } from '../../electron/core/validation';
-import { baselineKey, inferSession, PART_NAMES } from './exercises';
+import { baselineKey, inferSession, PART_NAMES, workSetCount } from './exercises';
 import type { Analysis, HealthRecord, SetEntry, TrainingPart } from './types';
 
 export type PriorSession = { id:string; at:string; part:TrainingPart; sets:SetEntry[] };
@@ -25,9 +25,34 @@ export function priorSessions(records:HealthRecord[],before=Infinity) {
   return [...found.values()];
 }
 export function beginWorkout(session:PriorSession):WorkoutDraft {
-  return {session, rows:session.sets.flatMap(s=>Array.from({length:s.sets},()=>({
+  // Legacy entries can store one row per weight, with several rounds on each row.
+  const sets:SetEntry[]=[];
+  for(let i=0;i<session.sets.length&&sets.length<150;i++){
+    const first=session.sets[i];
+    if(first.setType==='drop'&&first.groupId&&!first.round){
+      const stages=[first];
+      for(let j=i+1;j<session.sets.length;j++){
+        const next=session.sets[j];
+        if(next.setType!=='drop'||next.round||exerciseKey(next)!==exerciseKey(first)||next.sets!==first.sets)break;
+        stages.push(next);
+      }
+      if(stages.length>1&&stages.every((s,n)=>!s.dropStage||s.dropStage===n+1)){
+        for(let round=1;round<=first.sets&&sets.length<150;round++)
+          stages.forEach((s,n)=>sets.push({...s,sets:1,round,dropStage:n+1}));
+        i+=stages.length-1;
+        continue;
+      }
+    }
+    sets.push(first);
+  }
+  return {session, rows:sets.flatMap(s=>Array.from({length:s.sets},()=>({
     prior:s, kg:s.kg===null?'':String(s.kg), reps:String(s.reps), done:false,
   }))).slice(0,150)};
+}
+export function roundComplete(rows:DraftSet[],index:number){
+  const current=rows[index].prior;
+  return current.setType!=='drop'||!current.round||rows.every((r,n)=>n===index||r.done||
+    r.prior.round!==current.round||exerciseKey(r.prior)!==exerciseKey(current));
 }
 export function exerciseKey(s:SetEntry) {
   return [s.exerciseId??s.exercise,baselineKey(s),s.side,s.groupId].join('#');
@@ -56,9 +81,9 @@ function sessionName(part:TrainingPart) {
 export function workoutText(w:Workout,notes:string) {
   return ['已完成'+sessionName(w.part),...w.sets.map(s=>s.exercise+' '+
     (s.kg===null?'自重':(s.loadBasis==='per_hand'?'单手':'')+s.kg+' kg')+' × '+s.reps+' 次'+
-    (s.setType==='warmup'?'（热身）':s.setType==='drop'?'（递减）':'')),notes.trim()].filter(Boolean).join('\n');
+    (s.setType==='warmup'?'（热身）':s.setType==='drop'?(s.round&&s.dropStage?'（递减第'+s.round+'轮第'+s.dropStage+'档）':'（递减）'):'')),notes.trim()].filter(Boolean).join('\n');
 }
 export function workoutAnalysis(w:Workout):Analysis {
-  return {summary:sessionName(w.part)+' · 逐组确认 '+w.sets.length+' 组', questions:[],assumptions:[],
+  return {summary:sessionName(w.part)+' · '+workSetCount(w.sets)+' 个非热身组', questions:[],assumptions:[],
     sets:w.sets,training:{part:w.part,completion:'completed'},engine:'local',at:new Date().toISOString()};
 }

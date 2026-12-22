@@ -1,3 +1,4 @@
+import { StrengthRows } from '../ui/Strength';
 import { SwimEditor } from './SwimEditor';
 import { useState } from 'react';
 import type { SetEntry } from '../shared/types';
@@ -104,14 +105,8 @@ export function RecordAnalysis({
           ))}
           {!!a.sets?.length && (
             <>
-              <ul>
-                {a.sets.map((s, n) => (
-                  <li key={n}>
-                    {s.exercise} · {s.sets} 组 × {s.reps} 次 · {s.kg === null ? '重量未确认' : s.kg + ' kg'}
-                  </li>
-                ))}
-              </ul>
-              <button disabled={busy || r.deleted} onClick={() => editSets(structuredClone(a.sets!))}>
+              <StrengthRows sets={a.sets}/>
+              <button disabled={busy || r.deleted || !!activeJob || !canQueue(row)} onClick={() => editSets(structuredClone(a.sets!))}>
                 修正训练
               </button>
             </>
@@ -128,6 +123,8 @@ export function RecordAnalysis({
               有氧训练 {a.run.km ?? '—'} km · {a.run.minutes ?? '—'} 分钟
             </p>
           )}
+          {r.kind==='training'&&a.assumptions.length>0&&<details className="journal-tool"><summary>记法依据与上次表现</summary>
+            {a.assumptions.map((item,n)=><small key={n}>{item}</small>)}</details>}
           {a.questions.map((q, i) => (
             <p key={i}>{q}</p>
           ))}
@@ -144,7 +141,7 @@ export function RecordAnalysis({
             return (
               <div key={n}>
                 <label>
-                  动作
+                  动作{s.round?' · 第 '+s.round+' 轮 第 '+s.dropStage+' 档':''}
                   <input
                     value={s.exercise}
                     onChange={(e) =>
@@ -231,9 +228,10 @@ export function RecordAnalysis({
           {activeJob && <p role="status">已加入分析队列，可以返回手记继续操作。</p>}
           {currentJob?.state === 'failed' && <p role="status">{currentJob.message}</p>}
           {a && (
-            <>
+            <details open={r.kind!=='training'||!!a.questions.length}>
+              <summary>{r.kind==='training'&&!a.questions.length?'补充训练说明（可选）':'补充说明'}</summary>
               <label>
-                补充说明
+                你的补充
                 <input maxLength={10000} value={answer} onChange={(e) => reply(e.target.value)} />
               </label>
               <button
@@ -242,15 +240,16 @@ export function RecordAnalysis({
                   void action(async () => {
                     const added = await service.followup(row, answer);
                     reply('');
+                    if(added.record.kind==='training'&&added.record.detail?.status==='ready'&&!added.record.detail.pending)return added;
                     try { await queue.enqueue([{row:added, photos}], target); }
                     catch (e) { show('补充已保存。' + (e as Error).message); }
                     return added;
                   })
                 }
               >
-                保存补充并分析
+                {r.kind==='training'?'保存并更新训练':'保存补充并分析'}
               </button>
-            </>
+            </details>
           )}
         </fieldset>
       )}

@@ -1,3 +1,5 @@
+import { strengthPlan, type StrengthPlan } from '../core/strength-journal';
+import { canonical,shoulderText } from '../core/strength-rules';
 import type { HealthRecord, FoodPreset, CommonDish, Memory } from '../../src/shared/types';
 import type { FoodCatalog } from '../core/nutrition';
 import { matchDish, dishNameSimilarity } from '../../src/shared/dishes';
@@ -12,6 +14,7 @@ export type PromptData = {
   commonDishes: (at: Date) => CommonDish[];
   catalog: FoodCatalog;
   timezone: string;
+  strengthPlan?: (r:HealthRecord)=>StrengthPlan;
   memoryContext: (purpose: 'meal' | 'training', query: string, at: Date) => { items: Memory[] };
 };
 export function recordPrompt(data: PromptData, id: string) {
@@ -22,7 +25,8 @@ export function recordPrompt(data: PromptData, id: string) {
           ? r.analysis
           : (r.followups?.at(-1)?.previousAnalysis ?? r.analysis)
         : (r.followups?.at(-1)?.previousAnalysis ?? r.analysis);
-  const personalFoods = data
+  const training=r.kind==='training';
+  const personalFoods = training?undefined:data
     .foodPresets(new Date(r.occurredAt))
     .sort((a, b) => Number(r.text.includes(b.name)) - Number(r.text.includes(a.name)))
     .slice(0, 12);
@@ -41,15 +45,19 @@ export function recordPrompt(data: PromptData, id: string) {
       sourceRecordId: d.latestRecordId,
       ingredients: d.template,
     }));
-  const foods = data.catalog
+  const foods = training?undefined:data.catalog
     .promptCatalog(r.text)
     .map((f) => ({ id: f.id, name: f.zh ?? f.description, description: f.description }));
+  const plan=training?data.strengthPlan?.(r):undefined;
+  const query=plan?[r.text,...r.text.split('\n').map(l=>canonical(l.trim().split(/[\s\d]/)[0],plan.rules,shoulderText(r.text)))].join('\n'):r.text;
   const selection = data.memoryContext(
     r.kind === 'training' ? 'training' : 'meal',
-    r.text,
+    query,
     new Date(r.occurredAt),
   );
+  const resolved=training?plan??strengthPlan(r,data.records(),selection.items):undefined;
   const personalMemories = selection.items
+    .filter(m=>!training||m.kind!=='food'&&m.autoCategory!=='meal'&&!(m.autoCategory==='training'&&m.sourceIds.includes(r.id)))
     .filter((m) => !commonDish || m.autoCategory !== 'meal' || m.subject !== commonDish.id)
     .slice(0, 40)
     .map(
@@ -121,7 +129,11 @@ export function recordPrompt(data: PromptData, id: string) {
   const prompt = JSON.stringify({
     personalMemories,
     personalFoods,
-    mealHistory,
+    mealHistory:training?undefined:mealHistory,
+    trainingHistory:resolved?.history,
+    trainingRules:resolved?{dumbbell:resolved.rules.dumbbell,dropRounds:resolved.rules.dropRounds,setsFirst:resolved.rules.setsFirst,
+      singleNumberIsReps:resolved.rules.singleNumberIsReps,lateral:resolved.rules.lateral,press:resolved.rules.press}:undefined,
+    parsedStrength:resolved?{sets:resolved.local?.sets,questions:resolved.local?.questions}:undefined,
     commonDish: matchedDish
       ? {
           id: matchedDish.id,
@@ -132,7 +144,7 @@ export function recordPrompt(data: PromptData, id: string) {
           ...(!previousAnalysis?.ingredients?.length ? { ingredients: matchedDish.template } : {}),
         }
       : undefined,
-    commonDishCandidates,
+    commonDishCandidates:training?undefined:commonDishCandidates,
     now: new Date().toISOString(),
     record: {
       id: r.id,
