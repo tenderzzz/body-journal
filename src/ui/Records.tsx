@@ -20,7 +20,7 @@ export function AddRecord({kind,run,onClose,initialText='',activityDate}:{kind:R
  const zone=useContext(TimeZoneContext);
  const [type,setType]=useState(kind),[text,setText]=useState(initialText),[time,setTime]=useState(activityDate?`${activityDate}T12:00`:localInput(new Date(),zone)),[dateLocked,setDateLocked]=useState(!!activityDate),[weight,setWeight]=useState(''),[waist,setWaist]=useState(''),[bodyFat,setBodyFat]=useState(''),[images,setImages]=useState<{token:string;preview:string;name:string}[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[savedRecord,setSavedRecord]=useState<HealthRecord|null>(null);
  const previous=useCallback(async()=>run<import('../shared/repeat-training').PriorSession[]>('training:previous',{before:inputInstant(time,zone)}),[run,time,zone]);
- const preview=useCallback(()=>run<import('../../electron/core/strength-journal').StrengthPlan>('training:preview',{text,occurredAt:inputInstant(time,zone)}),[text,time,zone,run]);
+ const preview=useCallback(()=>run<import('../shared/strength-journal').StrengthPlan>('training:preview',{text,occurredAt:inputInstant(time,zone)}),[text,time,zone,run]);
  const repeat=useRepeatTraining(type==='training'&&!activityDate&&!!time,previous);
  const picker=useMacQuickMeal(type==='meal'&&!activityDate,run),quickMeal=picker.meal;
  const cancel=()=>{if(!savedRecord&&images.length)void run('attachment:discard',{tokens:images.map(i=>i.token)}).catch(()=>{});onClose();};

@@ -1,10 +1,10 @@
-import {fields,strengthSources,statedRules,shortTerm} from './strength-rules';
-import {isPersonalEvidence} from './memory-evidence';
+import {fields,strengthSources,statedRules,shortTerm} from '../../src/shared/strength-rules';
+import {isPersonalEvidence} from '../../src/shared/memory-evidence';
 import { createHash } from 'node:crypto';
 import type { HealthRecord, Memory } from '../../src/shared/types';
 import { normalizeSet,baselineKey,baselineLabel,inferSession } from '../../src/shared/exercises';
 import {memoryTopic} from './memory';
-import {detectTrainingNotation,isTrainingNotationLine,mergeTrainingNotation} from './training-notation';
+import {detectTrainingNotation,isTrainingNotationLine,mergeTrainingNotation} from '../../src/shared/training-notation';
 import { journalDay as localDay } from '../../src/shared/dates';
 import {groupDishRecords,type DishDefinition} from '../../src/shared/dishes';
 import {ingredientIdentity,ingredientAmount,FOOD_UNIT_NAMES} from '../../src/shared/food';

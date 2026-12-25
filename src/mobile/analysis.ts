@@ -1,5 +1,5 @@
 import { adjustMeal, withPredictions, type Adjustment, type Recipe } from '../shared/meal-log';
-import { strengthPlan, authoritative } from '../../electron/core/strength-journal';
+import { strengthPlan, authoritative } from '../shared/strength-journal';
 import { withActivityOverrides, parseAnalysisOutput, finishRecordAnalysis, editActivityAnalysis } from '../../electron/core/record-analysis';
 import { FoodCatalog } from '../../electron/core/nutrition';
 import { recordPrompt } from '../../electron/ai/record-prompt';

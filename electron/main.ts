@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { HealthStore, atomicWrite, sniffImage } from './core/store';
 import { isEncryptedArchive } from './core/archive';
 import { FoodCatalog } from './core/nutrition';
-import { splitHistorical } from './core/parser';
+import { splitHistorical } from '../src/shared/parser';
 import { needsAnalysis } from '../src/shared/stats';
 import { envelopeSchema, idSchema, ingredientSchema, readableError, memoryInputSchema } from './core/validation';
 import { commonDishesFromRecords } from '../src/shared/dishes';

@@ -5,11 +5,11 @@ import {historyResult,type HistoryResult} from '../../src/shared/personal-librar
 import { adjustMeal, mealLogSchema, withPredictions, type Adjustment, type Recipe } from '../../src/shared/meal-log';
 import {detailOf} from '../../src/shared/record-detail';
 import {heads,type SyncRecord} from '../../src/shared/device-sync';
-import {strengthCorrection,type ReviewItem} from './strength-review';
+import {strengthCorrection,type ReviewItem} from '../../src/shared/strength-review';
 import {localAnalysisSchema} from '../../src/shared/record-detail';
-import {strengthPlan,authoritative} from './strength-journal';
-import {personalRuleTopic,statedRules} from './strength-rules';
-import {isPersonalEvidence} from './memory-evidence';
+import {strengthPlan,authoritative} from '../../src/shared/strength-journal';
+import {personalRuleTopic,statedRules} from '../../src/shared/strength-rules';
+import {isPersonalEvidence} from '../../src/shared/memory-evidence';
 import {recordCardio} from '../../src/shared/cardio';
 import {migrateJournalDays} from './day-migration';
 import {journalDay,calendarDay,dayBounds,DAY_POLICY_VERSION} from '../../src/shared/dates';
@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdir
 import path from 'node:path';
 import type { Analysis, Attachment, Envelope, HealthRecord, Memory, Message, Settings, CoachProfile, MemoryChange, ModelRun, ExerciseRules, FoodPreset, FoodCandidate, CommonDish, DishDefinition, SyncItem } from '../../src/shared/types';
 import { analysisSchema, storedAnalysisSchema, bodySchema, envelopeSchema, idSchema, memoryInputSchema, settingsSchema, readableError, coachProfileSchema, memoryChangeSchema } from './validation';
-import { localRecordStatus, parseBody, parseTraining } from './parser';
+import { localRecordStatus, parseBody, parseTraining } from '../../src/shared/parser';
 import { FoodCatalog } from './nutrition';
 import {sameMealDescription} from './meal-edit';
 import {commonDishesFromRecords,primaryDishName,stableDishId,dishRecordKey,matchDish} from '../../src/shared/dishes';
@@ -33,7 +33,7 @@ import { foodPer100g, foodText, foodCandidatePreset, isWaterBasedDrink, matchFoo
 import { mealLabel, mealSlot } from '../../src/shared/meals';
 import { DEFAULT_COACH, weeklyContext } from './coaching';
 import { EnergyStore } from './energy-store';
-import {detectTrainingNotation,mergeTrainingNotation,type TrainingNotation} from './training-notation';
+import {detectTrainingNotation,mergeTrainingNotation,type TrainingNotation} from '../../src/shared/training-notation';
 import {memoryTopic,memoryRevision,memoryDependency,selectMemories,type MemoryPurpose} from './memory';
 import {createRecordIndex,queryPeriod,periodBounds,queryKind,episodeFrom,topicOf,temporalScope,sanitizeSource,memoryEvidenceSources,habitFamiliarity,RECALL_VERSION,type Episode} from './recall';
 import {beforeUpgrade,recoverSwap,writeArchive,extractArchive,isArchive,isEncryptedArchive,switchVault} from './archive';

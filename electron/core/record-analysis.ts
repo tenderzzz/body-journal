@@ -5,8 +5,8 @@ import { mealLabel, mealSlot } from '../../src/shared/meals';
 import { analysisSchema, MAX_MEAL_INGREDIENTS, runSchema, dailyActivitySchema } from './validation';
 import { localAnalysisSchema } from '../../src/shared/record-detail';
 import { normalizeModelOutput } from '../ai/model-output';
-import { reconcileStrength, type StrengthPlan } from './strength-journal';
-import { parseTraining } from './parser';
+import { reconcileStrength, type StrengthPlan } from '../../src/shared/strength-journal';
+import { parseTraining } from '../../src/shared/parser';
 import { FoodCatalog } from './nutrition';
 export type AnalysisContext = {
   catalog: FoodCatalog;

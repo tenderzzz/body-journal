@@ -7,7 +7,7 @@ import {normalizeExerciseName,normalizeSet,baselineKey,groupedSets} from '../src
 import {computeStats} from '../src/shared/stats';
 import {HealthStore} from '../electron/core/store';
 import {FoodCatalog} from '../electron/core/nutrition';
-import {parseTraining} from '../electron/core/parser';
+import {parseTraining} from '../src/shared/parser';
 import type {SetEntry} from '../src/shared/types';
 
 const row=(exercise:string,patch:Partial<SetEntry>={}):SetEntry=>({exercise,kg:60,sets:3,reps:8,loadBasis:'total',confirmed:false,...patch});

@@ -1,6 +1,6 @@
-import type { Analysis, HealthRecord, SetEntry } from '../../src/shared/types';
-import { workSetCount } from '../../src/shared/exercises';
-import { journalDay } from '../../src/shared/dates';
+import type { Analysis, HealthRecord, SetEntry } from './types';
+import { workSetCount } from './exercises';
+import { journalDay } from './dates';
 import type { StrengthPlan } from './strength-journal';
 
 /** Preserve round and stage, even when legacy analyses stored all rounds on a single row. */

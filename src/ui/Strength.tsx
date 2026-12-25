@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { groupedSets, workSetCount } from '../shared/exercises';
 import type { SetEntry } from '../shared/types';
-import type { StrengthPlan } from '../../electron/core/strength-journal';
-import type { ReviewItem } from '../../electron/core/strength-review';
+import type { StrengthPlan } from '../shared/strength-journal';
+import type { ReviewItem } from '../shared/strength-review';
 import './journal-tools.css';
 
 function detail(s: SetEntry) {

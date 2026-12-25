@@ -2,7 +2,7 @@ import {normalizeExerciseName} from '../../src/shared/exercises';
 import {normalizeTopicKey} from '../../src/shared/memory-topic';
 import type {Memory} from '../../src/shared/types';
 import {validMemory} from '../../src/shared/stats';
-import {detectTrainingNotation} from './training-notation';
+import {detectTrainingNotation} from '../../src/shared/training-notation';
 
 export type MemoryPurpose='chat'|'weekly'|'memory'|'meal'|'training';
 // Only collapse well understood settings. Unrecognised subjects retain their explicit key.

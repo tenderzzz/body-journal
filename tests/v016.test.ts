@@ -8,7 +8,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {createElement} from 'react';
 import {HealthStore} from '../electron/core/store';
 import {FoodCatalog} from '../electron/core/nutrition';
-import {parseTraining} from '../electron/core/parser';
+import {parseTraining} from '../src/shared/parser';
 import {normalizeSet,trainingProgress,groupedSets,baselineKey} from '../src/shared/exercises';
 import {computeStats} from '../src/shared/stats';
 import {monday,monthDays} from '../src/ui/Calendar';

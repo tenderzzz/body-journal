@@ -6,7 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { FoodCatalog } from '../electron/core/nutrition';
 import { HealthStore, sha256 } from '../electron/core/store';
-import { parseTraining, splitHistorical } from '../electron/core/parser';
+import { parseTraining, splitHistorical } from '../src/shared/parser';
 import { computeStats, localDay, validMemory } from '../src/shared/stats';
 import { envelopeSchema } from '../electron/core/validation';
 import type { Envelope, Food } from '../src/shared/types';

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {parseTraining} from '../electron/core/parser';
+import {parseTraining} from '../src/shared/parser';
 import {estimateDay,evaluateExpenditureCalibration,refs} from '../src/shared/energy';
 import {computeStats,needsAnalysis} from '../src/shared/stats';
 import {HealthStore} from '../electron/core/store';

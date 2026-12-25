@@ -1,6 +1,6 @@
-import {CARDIO_PLAN_HEADING,CARDIO_TEXT,LAND_CARDIO_TEXT,SWIMMING_TEXT,SWIM_STROKE_LABELS,cardioComponent,normalizeCardio,swimmingCompletion} from '../../src/shared/cardio';
-import { normalizeSet, inferSession, workSetCount, resolveLoadBasis, EMPTY_RULES, extractRunText } from '../../src/shared/exercises';
-import type { Analysis, BodyMeasurement, DailyActivity, HealthRecord, RunEntry, SetEntry } from '../../src/shared/types';
+import {CARDIO_PLAN_HEADING,CARDIO_TEXT,LAND_CARDIO_TEXT,SWIMMING_TEXT,SWIM_STROKE_LABELS,cardioComponent,normalizeCardio,swimmingCompletion} from './cardio';
+import { normalizeSet, inferSession, workSetCount, resolveLoadBasis, EMPTY_RULES, extractRunText } from './exercises';
+import type { Analysis, BodyMeasurement, DailyActivity, HealthRecord, RunEntry, SetEntry } from './types';
 import {isTrainingNotationLine,expandInlineWeightGroups} from './training-notation';
 import {canonical,currentRules,dropLine,scopedBasis,shoulderText,statedRules,type StrengthRules} from './strength-rules';
 export function parseBody(text: string): BodyMeasurement {

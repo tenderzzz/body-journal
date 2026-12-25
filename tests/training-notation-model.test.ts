@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {HealthStore} from '../electron/core/store';
 import {FoodCatalog} from '../electron/core/nutrition';
-import {detectTrainingNotation} from '../electron/core/training-notation';
+import {detectTrainingNotation} from '../src/shared/training-notation';
 import type {MemoryChange,Message} from '../src/shared/types';
 
 test('model upserts preserve untouched notation facets, while deactivation never revives them',t=>{

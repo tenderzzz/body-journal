@@ -1,4 +1,4 @@
-import type {MemoryEvidence} from '../../src/shared/types';
+import type {MemoryEvidence} from './types';
 /** Explicitly confirmed logging conventions; never inferred from historical loads. */
 export type TrainingNotation={singleNumberIsReps?:boolean;setsFirst?:boolean};
 const normal=(text:string)=>text.normalize('NFKC').replace(/[×*X]/g,'x').replace(/\s+/g,'');

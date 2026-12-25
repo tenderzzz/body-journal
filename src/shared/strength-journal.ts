@@ -4,10 +4,10 @@ import {
   normalizeExerciseName,
   normalizeSet,
   workSetCount,
-} from '../../src/shared/exercises';
-import type { HealthRecord, Memory, SetEntry, Analysis, ExerciseRules } from '../../src/shared/types';
-import type { ExerciseAlias } from '../../src/shared/exercises';
-import { journalDay } from '../../src/shared/dates';
+} from './exercises';
+import type { HealthRecord, Memory, SetEntry, Analysis, ExerciseRules } from './types';
+import type { ExerciseAlias } from './exercises';
+import { journalDay } from './dates';
 import { parseTraining } from './parser';
 import {
   canonical,

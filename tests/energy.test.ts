@@ -7,7 +7,7 @@ import {randomUUID} from 'node:crypto';
 import {verifyArchive} from '../electron/core/archive';
 import {HealthStore} from '../electron/core/store';
 import {FoodCatalog} from '../electron/core/nutrition';
-import {parseTraining} from '../electron/core/parser';
+import {parseTraining} from '../src/shared/parser';
 import {addDays,restingEnergy,workoutExtra,initialEnergySuggestion,runningMET} from '../src/shared/energy';
 import type {EnergyProfile} from '../src/shared/types';
 import {AssistantService} from '../electron/ai/service';

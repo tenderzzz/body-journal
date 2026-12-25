@@ -1,12 +1,12 @@
-import type { ExerciseRules, HealthRecord, Memory, SetEntry } from '../../src/shared/types';
+import type { ExerciseRules, HealthRecord, Memory, SetEntry } from './types';
 import {
   EMPTY_RULES,
   exerciseLoadOverride,
   normalizeExerciseName,
   normalizeSet,
   type ExerciseAlias,
-} from '../../src/shared/exercises';
-import { validMemory } from '../../src/shared/stats';
+} from './exercises';
+import { validMemory } from './stats';
 import { isPersonalEvidence } from './memory-evidence';
 import { detectTrainingNotation, type TrainingNotation } from './training-notation';
 

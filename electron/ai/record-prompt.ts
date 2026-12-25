@@ -1,5 +1,5 @@
-import { strengthPlan, type StrengthPlan } from '../core/strength-journal';
-import { canonical,shoulderText } from '../core/strength-rules';
+import { strengthPlan, type StrengthPlan } from '../../src/shared/strength-journal';
+import { canonical,shoulderText } from '../../src/shared/strength-rules';
 import type { HealthRecord, FoodPreset, CommonDish, Memory } from '../../src/shared/types';
 import type { FoodCatalog } from '../core/nutrition';
 import { matchDish, dishNameSimilarity } from '../../src/shared/dishes';

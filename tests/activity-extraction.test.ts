@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {parseDailyActivity,parseTraining,localRecordStatus} from '../electron/core/parser';
+import {parseDailyActivity,parseTraining,localRecordStatus} from '../src/shared/parser';
 import {analysisSchema,runSchema,dailyActivitySchema} from '../electron/core/validation';
 import {HealthStore} from '../electron/core/store';
 import {FoodCatalog} from '../electron/core/nutrition';
