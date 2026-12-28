@@ -7,7 +7,7 @@ import { healthRecord,loadCatalog,type PhoneAnalysis } from './analysis';
 import { MealReview } from '../ui/MealReview';
 import { targetLabel } from './models';
 import { canQueue, jobLabels, queueVersion, type AnalysisJob, type PhoneAnalysisQueue } from './analysis-queue';
-import { ingredientAmount, isDishTemplateIngredient } from '../shared/food';
+import { countUsesMass, FOOD_UNIT_NAMES, isEstimatedNutrition, ingredientAmount, isDishTemplateIngredient } from '../shared/food';
 import type { HistoryResult, LibraryRevision } from '../shared/personal-library';
 import { heads } from '../shared/device-sync';
 
@@ -81,8 +81,9 @@ export function RecordAnalysis({
               <span>
                 <b>{i.name}</b>
                 <small>
-                  {range(ingredientAmount(i))} {ingredientAmount(i).unit} · 已吃{' '}
+                  {range(ingredientAmount(i))} {countUsesMass(i)?'件 · 合计 '+range(i.grams)+' g':FOOD_UNIT_NAMES[ingredientAmount(i).unit]} · 已吃{' '}
                   {Math.round(100 * (i.consumedFraction?.low ?? 1))}%
+                  {i.nutrition?.reference?' · 品牌资料估算':isEstimatedNutrition(i.nutrition)?' · 估算':i.nutrition?' · 标签':' · 食物库'}
                 </small>
               </span>
               <select

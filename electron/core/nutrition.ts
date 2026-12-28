@@ -1,5 +1,6 @@
+import {chineseHints,foodState as stateOf} from './chinese-foods';
 import type { Food, Ingredient, Macro, Range } from '../../src/shared/types';
-import {ingredientScale,normalizeFoodName,nutritionDisplay} from '../../src/shared/food';
+import {isEstimatedNutrition,ingredientScale,normalizeFoodName,nutritionDisplay} from '../../src/shared/food';
 // Search aliases describe ingredients, not measured recipes for Chinese mixed dishes.
 const ALIASES:[string[],string[]][]=[
  [['米饭','白米饭'],['rice','cooked']], [['大米','生米'],['rice','raw']], [['糙米饭'],['rice','brown','cooked']], [['燕麦'],['oats']],
@@ -13,26 +14,28 @@ const ALIASES:[string[],string[]][]=[
  [['花生酱'],['peanut','butter']], [['花生'],['peanuts']], [['杏仁'],['almonds']], [['核桃'],['walnuts']], [['腰果'],['cashew']], [['橄榄油'],['oil','olive']], [['大豆油'],['oil','soybean']],
  [['面包'],['bread']], [['面条'],['noodles']], [['意面'],['spaghetti']], [['米粉'],['rice','noodles']], [['白砂糖','糖'],['sugars']], [['蜂蜜'],['honey']]
 ];
-const STATE={raw:/生(?:的|重)?|\braw\b|uncooked/i,cooked:/熟|煮|蒸|烤|炒|煎|\bcooked\b|boiled|roasted|fried/i};
-const stateOf=(text:string)=>STATE.raw.test(text)?'raw':STATE.cooked.test(text)?'cooked':undefined;
 export class FoodCatalog {
   private byId: Map<number, Food>;
   constructor(public foods: Food[]) { this.byId = new Map(foods.map(f => [f.id,f])); }
   get(id: number) { return this.byId.get(id); }
   search(query: string, limit = 30): Food[] {
-    const q = query.trim().toLowerCase(); if (!q) return this.foods.filter(x => x.zh).slice(0,limit);
+    const q = query.normalize('NFKC').trim().toLowerCase(); if (!q) return this.foods.filter(x => x.zh).slice(0,limit);
     const tokens=q.match(/[a-z0-9]+/g)??[],state=stateOf(q);
-    const aliases=ALIASES.filter(([names])=>names.some(n=>q.includes(n))).map(([,terms])=>terms);
+    const matches=q.replace(/(?:无|零|0|不加|不另外加|少|低|减|半)糖/g,'');
+    const hints=chineseHints(q,id=>stateOf(this.get(id)?.description??''));
+    const aliases=ALIASES.filter(([names])=>names.some(n=>matches.includes(n)&&
+      !(n==='花生'&&matches.includes('花生酱'))&&!(n==='蛋'&&/蛋白粉|蛋糕|蛋挞|鸡蛋面/.test(matches)))).map(([,terms])=>terms);
     const ranked=this.foods.map(f=>{
       const text=`${f.zh??''} ${f.description} ${f.id}`.toLowerCase(),description=f.description.toLowerCase();let score=0;
       if(String(f.id)===q)score=1000;
-      if(f.zh&&normalizeFoodName(q)===normalizeFoodName(f.zh))score+=200;
+      if(f.zh&&normalizeFoodName(q)===normalizeFoodName(f.zh))score+=300;
       else if(f.zh&&q.includes(f.zh.replace(/[（(].*$/,'')))score+=50;
       if(tokens.length&&tokens.every(t=>text.includes(t)))score+=30+tokens.length*3;
       for(const terms of aliases)if(terms.every(t=>description.includes(t)))score+=40+terms.length*4;
+      score=Math.max(score,hints.get(f.id)??0);
       if(!score)return {f,score:0};
       const foodState=stateOf(description);
-      if(state&&foodState)score+=state===foodState?15:-25;
+      if(state&&foodState&&!hints.has(f.id))score+=state===foodState?15:-25;
       // Prefer minimally described ingredients over composite fast-food dishes.
       score-=Math.min(description.length/100,5);
       return {f,score};
@@ -68,7 +71,7 @@ export class FoodCatalog {
       const scale=ingredientScale(item),values=custom?nutritionDisplay(item)?.values:undefined;
       if(!scale||custom&&!values){unmatched.push(`${item.name}（计量单位或密度待补充）`);continue;}
       matched++;
-      if(custom?.source==='estimate')estimatedFoods.push(item.name);
+      if(isEstimatedNutrition(custom))estimatedFoods.push(item.name);
       for (const key of ['kcal','protein','carbs','fat'] as const) {
         const density=values?.[key]??{low:f![key]!,high:f![key]!};
         totals[key].low += density.low * scale.low;

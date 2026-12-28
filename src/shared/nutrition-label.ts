@@ -29,6 +29,7 @@ export type ParsedNutritionLabel = {
   atwaterKcal: number | null;
   crossCheckWarning?: string;
   decimalRepairedWarning?: string;
+  columnWarning?: string;
   lines: string[];
 };
 
@@ -185,7 +186,16 @@ export function parseNutritionLabel(input: {
       : (input.rawText ?? '').split(/\r?\n/);
 
   const lines = rawLines.map(normalizeOcrLine).filter(Boolean);
-  const { basis, preferredCol, unknown } = detectBasisAndColumn(lines);
+  // Keep the header geometry even when OCR splits it across adjacent lines.
+  const headers = lines.filter(line=>/每\s*(?:100\s*(?:g|克|ml|毫升)|(?:1\s*)?(?:份|勺|袋|包|支|瓶|杯|片|粒|块))/iu.test(line));
+  const header=headers.join(' ');
+  const { basis, preferredCol, unknown } = detectBasisAndColumn([header,...lines]);
+  const columnCount=(header.match(/每\s*(?:100\s*(?:g|克|ml|毫升)|(?:1\s*)?(?:份|勺|袋|包|支|瓶|杯|片|粒|块))/giu)??[]).length;
+  const dual=columnCount>=2;
+  const compatible=columnCount===2 && /每\s*100\s*(?:g|克|ml|毫升)/iu.test(header)
+    && /每\s*(?:1\s*)?(?:份|勺|袋|包|支|瓶|杯|片|块)\s*\(?\s*(?:约\s*)?\d+(?:\.\d+)?\s*(?:g|克|ml|毫升)/iu.test(header)
+    && !(/每\s*100\s*(?:ml|毫升)/iu.test(header) !== (basis.unit==='ml'));
+  let ambiguous=dual&&!compatible;
   const isPer100 = !unknown && (basis.unit === 'g' || basis.unit === 'ml') && basis.quantity === 100;
 
   let rawEnergy: { num: number; unit: string; nrvPercent: number | null } | null = null;
@@ -194,8 +204,28 @@ export function parseNutritionLabel(input: {
   let carbs: number | null = null;
   const repairedFields: string[] = [];
 
-  const pickCol = (arr: { num: number; unit: string }[]) =>
-    arr[Math.min(preferredCol, arr.length - 1)] ?? arr[0];
+  const pickCol = (arr: {num:number; unit:string}[]) => {
+    // Never fall back to another column. A whole missing column can pass the
+    // 4/4/9 check because all four numbers are wrong by the same factor.
+    if (dual) {
+      const per = arr[preferredCol], hundred = arr[1-preferredCol];
+      const norm = (u:string)=> /^(?:g|克)$/iu.test(u)?'g': /^(?:kj|千焦)$/iu.test(u)?'kj':u.toLowerCase();
+      if(!compatible || arr.length!==2 || !per || !hundred || !per.unit ||
+        norm(hundred.unit)!==norm(per.unit) ||
+        Math.abs(per.num-hundred.num*basis.quantity/100)>Math.max(.2,per.num*.08)) {
+        ambiguous=true;
+        return;
+      }
+    } else if(arr.length>1){
+      // Permit an equivalent kJ/kcal pair in a single energy cell.
+      const kj=arr.find(x=>/^(?:kj|千焦)$/iu.test(x.unit));
+      const kcal=arr.find(x=>/^(?:kcal|千卡|大卡)$/iu.test(x.unit));
+      if(arr.length===2&&kj&&kcal&&Math.abs(kjToKcal(kj.num)-kcal.num)<2)return kj;
+      ambiguous=true;
+      return;
+    }
+    return arr[preferredCol];
+  };
 
   const afterName = '(?=\\s|[:：(/（\\d<＜≤未]|$)';
   const energyRe = new RegExp(`^(?:营养成分\\s*)?(?:能量|热量|Energy|Calories)${afterName}(.*)$`, 'iu');
@@ -222,7 +252,7 @@ export function parseNutritionLabel(input: {
         const extracted = extractRowNumbers(m[1]);
         const chosen = pickCol(extracted.values);
         if (chosen && !/mg|毫克/iu.test(chosen.unit)) {
-          const rep = maybeRepairDecimal(chosen.num, extracted.nrvPercent, 60, isPer100);
+          const rep = maybeRepairDecimal(chosen.num, dual ? null : extracted.nrvPercent, 60, isPer100);
           protein = rep.value;
           if (rep.repaired) repairedFields.push('蛋白质');
         }
@@ -239,7 +269,7 @@ export function parseNutritionLabel(input: {
         const extracted = extractRowNumbers(m[1]);
         const chosen = pickCol(extracted.values);
         if (chosen && !/mg|毫克/iu.test(chosen.unit)) {
-          const rep = maybeRepairDecimal(chosen.num, extracted.nrvPercent, 60, isPer100);
+          const rep = maybeRepairDecimal(chosen.num, dual ? null : extracted.nrvPercent, 60, isPer100);
           fat = rep.value;
           if (rep.repaired) repairedFields.push('脂肪');
         }
@@ -256,7 +286,7 @@ export function parseNutritionLabel(input: {
         const extracted = extractRowNumbers(m[1]);
         const chosen = pickCol(extracted.values);
         if (chosen && !/mg|毫克/iu.test(chosen.unit)) {
-          const rep = maybeRepairDecimal(chosen.num, extracted.nrvPercent, 300, isPer100);
+          const rep = maybeRepairDecimal(chosen.num, dual ? null : extracted.nrvPercent, 300, isPer100);
           carbs = rep.value;
           if (rep.repaired) repairedFields.push('碳水化合物');
         }
@@ -322,7 +352,8 @@ export function parseNutritionLabel(input: {
 
   return {
     basis,
-    basisDetected: !unknown,
+    basisDetected: !unknown && (!dual||compatible),
+    columnWarning: ambiguous ? "表格有缺列或数量不一致。已留空可疑项，请按同一列补全。" : undefined,
     kcal,
     energyKj,
     energyOriginalText,

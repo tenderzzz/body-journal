@@ -1,3 +1,5 @@
+import { lookupBrands } from '../../src/shared/brand-nutrition';
+import { parseAnalysisOutput } from '../core/record-analysis';
 import { recordPrompt } from './record-prompt';
 import { analysisInstructions } from './prompts/analysis';
 import { chatInstructions } from './prompts/chat';
@@ -23,6 +25,7 @@ import type {
 import { HealthStore } from '../core/store';
 import { ChatGPTAuth, RESOURCE, type SecretStorage } from './auth';
 import {
+  searchOptions,
   readOpenAI,
   readDeepSeek,
   readGemini,
@@ -131,12 +134,13 @@ export class AssistantService {
     images: string[],
     provider: Provider,
     onDelta: (s: string) => void,
+    domains?: string[],
   ) {
     const settings = this.settings();
     images = images.map(this.prepareImage);
     let token: string, usageId: string | undefined;
     const controller = (this.active = new AbortController()),
-      deadline = AbortSignal.timeout(this.requestTimeoutMs);
+      deadline = AbortSignal.timeout(domains ? Math.min(20000,this.requestTimeoutMs) : this.requestTimeoutMs);
     const signal = AbortSignal.any([controller.signal, deadline]);
     try {
       // Token refresh can fail before inference starts; it uses the same error handling,
@@ -166,7 +170,7 @@ export class AssistantService {
       usageId = this.store.reserveUsage(provider, estimate);
       let result;
       if (provider === 'gemini') {
-        const geminiPayload = JSON.stringify(buildGeminiBody(instructions, text, images));
+        const geminiPayload = JSON.stringify(buildGeminiBody(instructions, text, images, domains));
         const callGemini = (m: string) =>
           this.networkFetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:streamGenerateContent?alt=sse`,
@@ -179,7 +183,7 @@ export class AssistantService {
           );
         let activeModel = settings.geminiModel;
         let response = await callGemini(activeModel);
-        if (!response.ok && (response.status === 404 || response.status === 429)) {
+        if (!domains && !response.ok && (response.status === 404 || response.status === 429)) {
           const firstErrText = await response
             .clone()
             .text()
@@ -217,6 +221,7 @@ export class AssistantService {
                 headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
                 body: JSON.stringify({
                   model: settings.chatgptModel,
+                  ...searchOptions(domains),
                   instructions,
                   input: [
                     {
@@ -459,7 +464,10 @@ export class AssistantService {
     const { r, prompt } = recordPrompt(
       {
         strengthPlan: (r) => this.store.strengthPlan(r),
-        record: (id) => this.store.record(id),
+        record: (id) => {
+          const record=this.store.record(id);
+          return {...record, attachments:record.attachments.slice(0,4)};
+        },
         records: () => this.store.records(),
         foodPresets: (at) => this.store.foodPresets(at),
         commonDishes: (at) => this.store.commonDishes(at),
@@ -482,6 +490,14 @@ export class AssistantService {
     );
     if (this.cancelRequested) throw new Error('分析已取消，尚未保存这条结果。');
     const value = parseModelJSON(response.text);
+    const provider=this.settings().provider;
+    const meal=r.kind==='meal' && this.store.record(id).revision===r.revision
+      ? parseAnalysisOutput(r,value,provider).a : undefined;
+    const brands=this.settings().brandSearch!==false && meal?.ingredients?.length && !meal.copyFromRecordId
+      ? await lookupBrands(r,meal.ingredients,()=>this.store.records(),this.store.foodPresets(new Date(r.occurredAt)),
+        provider==='deepseek'?undefined:(instructions,text,domains)=>this.request(instructions,text,[],provider,()=>{},domains))
+      : undefined;
+    if (this.cancelRequested) throw new Error('分析已取消，尚未保存这条结果。');
     if (this.store.record(id).revision !== r.revision) {
       try {
         this.store.keepAnalysisHistory(r, value, this.settings().provider, this.modelRun());
@@ -497,6 +513,8 @@ export class AssistantService {
       r.revision,
       false,
       this.modelRun(),
+      undefined,
+      brands,
     );
     this.store.saveEpisodeCandidates(
       (value as any)?.episodeCandidates,

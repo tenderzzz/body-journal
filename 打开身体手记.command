@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 双击运行：升级到当前版本并打开应用。已安装的版本在解压和验证成功后才替换。
+# 身体手记 0.12.0 · 餐食分量和营养核查。双击验证更新并打开应用。
 set -eu
 PROJECT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 APP_DIR="$HOME/Applications"
@@ -39,7 +39,7 @@ if [[ ! -d "$APP_PATH" || "$different" == 1 || ( -n "$SOURCE_VERSION" && "$INSTA
       exit 1
     fi
   fi
-  echo "正在安装身体手记 ${SOURCE_VERSION}…"
+  echo "正在验证并安装身体手记 ${SOURCE_VERSION}，已有餐食记录将保留…"
   mkdir -p "$APP_DIR"
   stage_dir="$(mktemp -d "$APP_DIR/.bodyjournal-install.XXXXXX")"
   cleanup() {

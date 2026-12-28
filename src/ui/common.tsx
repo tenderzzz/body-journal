@@ -1,3 +1,4 @@
+import { isEstimatedNutrition } from '../shared/food';
 import { calendarDay, journalDay, dateParts, atTime } from '../shared/dates';
 import { Markdown } from './Markdown';
 import { useEffect, useRef, createContext, useContext, type ReactNode } from 'react';
@@ -39,7 +40,7 @@ export const nutritionSource = (i: Ingredient) =>
   i.excludedFromTotal
     ? '已在整道菜中计入'
     : i.nutrition
-      ? i.nutrition.source === 'label'
+      ? i.nutrition.reference ? '品牌资料估算' : !isEstimatedNutrition(i.nutrition)
         ? '包装标示'
         : '同类食物估算'
       : i.foodId

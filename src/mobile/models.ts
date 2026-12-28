@@ -1,5 +1,5 @@
 import { newDeviceUUID } from '../shared/device-sync';
-import { readOpenAI, readDeepSeek, readGemini, buildGeminiBody, parseGeminiModelsResponse, providerError } from '../../electron/ai/transport';
+import { searchOptions, readOpenAI, readDeepSeek, readGemini, buildGeminiBody, parseGeminiModelsResponse, providerError } from '../../electron/ai/transport';
 import type { Provider } from '../shared/types';
 import type { PhoneJournalModel } from './journal';
 
@@ -27,6 +27,7 @@ function decode(s: string) {
   return JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0))));
 }
 type Preference = {
+  brandSearch?: boolean;
   provider: Provider;
   model: string;
   geminiModel: string;
@@ -139,8 +140,8 @@ export class MobileModels {
     await this.replaceCredential('chatgpt', '');
     this.configure({ models: [], model: '', tests: { ...this.settings().tests, chatgpt: undefined } });
   }
-  private async request(route: string, body?: string, bearer?: string, model?: string, target?: AnalysisTarget) {
-    const args = { route, body, bearer, ...(model ? { model } : {}) };
+  private async request(route: string, body?: string, bearer?: string, model?: string, target?: AnalysisTarget, lookup=false) {
+    const args = { route, body, bearer, ...(lookup ? { brandLookup: true } : {}), ...(model ? { model } : {}) };
     const send = (freshConnection: boolean) => {
       if (target) this.check(target);
       return this.phone.call<{ status: number; body: string }>(
@@ -336,7 +337,7 @@ export class MobileModels {
     this.configure({ geminiModels: list, geminiModel: list.includes(prior) ? prior : list[0] });
     return list;
   }
-  async infer(instructions: string, text: string, images: string[], target = this.target()) {
+  async infer(instructions: string, text: string, images: string[], target = this.target(), domains?:string[]) {
     this.check(target);
     const { provider, model } = target,
       open = provider === 'chatgpt',
@@ -352,6 +353,7 @@ export class MobileModels {
     const body = open
       ? {
           model,
+          ...searchOptions(domains),
           instructions,
           store: false,
           stream: true,
@@ -366,7 +368,7 @@ export class MobileModels {
           ],
         }
       : isGemini
-        ? buildGeminiBody(instructions, text, images)
+        ? buildGeminiBody(instructions, text, images, domains)
         : {
             model,
             messages: [
@@ -391,8 +393,9 @@ export class MobileModels {
       bearer,
       isGemini ? activeModel : undefined,
       target,
+      !!domains,
     );
-    if (isGemini && !r.ok && (r.status === 404 || r.status === 429)) {
+    if (!domains && isGemini && !r.ok && (r.status === 404 || r.status === 429)) {
       const firstErr = await r.clone().text().catch(() => '');
       if (r.status === 404 || /limit:\s*0\b/i.test(firstErr)) {
         this.check(target);

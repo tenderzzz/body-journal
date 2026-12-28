@@ -4,6 +4,7 @@ import {
   FOOD_UNIT_NAMES,
   foodProductId,
   foodServingLabel,
+  presetSource,
   labelBasisOf,
 } from '../shared/food';
 import {
@@ -41,6 +42,7 @@ export function NutritionLabelCard({
   const initPreset = initialMemory?.food;
   const initBasis = initPreset ? labelBasisOf(initPreset) : { quantity: 100, unit: 'g' as FoodUnit };
 
+  const [confirmedLabel, setConfirmedLabel] = useState(!initPreset||presetSource(initPreset)==='label');
   const [name, setName] = useState(initPreset?.name ?? '');
   const [brand, setBrand] = useState(initPreset?.brand ?? '');
   const [basisQty, setBasisQty] = useState(String(initBasis.quantity));
@@ -89,7 +91,7 @@ export function NutritionLabelCard({
       setFatInput(String(parsed.fat ?? ''));
       setKeepPhoto(false);
       setEnergyNote(parsed.energyOriginalText ?? '');
-      setDecimalNote(parsed.decimalRepairedWarning ?? '');
+      setDecimalNote([parsed.columnWarning,parsed.decimalRepairedWarning].filter(Boolean).join(' '));
       setPreviewUrl(res.previewUrl ?? '');
       setJpegBase64(res.jpegBase64 ?? '');
       if (
@@ -98,7 +100,7 @@ export function NutritionLabelCard({
         parsed.carbs === null &&
         parsed.fat === null
       ) {
-        setError('未识别到清晰的营养成分表数字，请对准包装背面表格重拍，或直接手动填写。');
+        setError(parsed.columnWarning ?? '未识别到清晰的营养成分表数字，请对准包装背面表格重拍，或直接手动填写。');
       }
     } catch (e) {
       setError((e as Error).message);
@@ -149,7 +151,7 @@ export function NutritionLabelCard({
         ...(brand.trim() ? { brand: brand.trim().slice(0, 80) } : {}),
         labelBasis: { quantity: bQty, unit: basisUnit },
         ...(basisUnit === 'g' ? { servingGrams: bQty } : {}),
-        nutritionSource: 'label',
+        nutritionSource: confirmedLabel?'label':'estimate',
         perServing: {
           kcal: Math.round(kcalNum * 10) / 10,
           protein: Math.round(pNum * 10) / 10,
@@ -381,6 +383,8 @@ export function NutritionLabelCard({
         </label>
       </div>
 
+      {initPreset && <label className="journal-line"><input type="checkbox" checked={confirmedLabel}
+        onChange={event=>setConfirmedLabel(event.target.checked)}/>已核对包装营养表，未勾选时保留为估算</label>}
       {scanned && (!basisUnit || !basisQty || !hasMacros || !Number.isFinite(kcalNum)) && (
         <p role="status">有项目未识别，请按这张标签补全后再保存。标为零的项目请填 0。</p>
       )}

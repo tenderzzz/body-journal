@@ -113,6 +113,7 @@ final class MobileModel: NSObject, SFSafariViewControllerDelegate, URLSessionTas
           url = target
         }
         var req = URLRequest(url: url)
+        if call.getBool("brandLookup") == true { req.timeoutInterval = 20 }
         if let auth = call.getString("bearer"), ["models", "responses", "deepseek", "gemini", "geminiModels"].contains(route) {
           guard !auth.contains("\n"), !auth.contains("\r") else { throw JournalFailure("凭据格式错误。") }
           if route == "gemini" || route == "geminiModels" {

@@ -114,6 +114,7 @@ export type SetEntry = {
 };
 export type ExerciseRules = { archived: string[]; overrides: Record<string, SetEntry['loadBasis']> };
 export type FoodNutrition = {
+  reference?: { url: string; checkedAt: string; product: string; market: 'CN' };
   source: 'label' | 'estimate';
   per100g?: Macro;
   basis: string;
@@ -126,6 +127,8 @@ export type FoodNutrition = {
   productId?: string;
 };
 export type Ingredient = {
+  servingKind?: 'count' | 'standard';
+  priceScope?: 'included' | 'separate';
   name: string;
   foodId: number | null;
   grams: Range;
@@ -147,6 +150,7 @@ export type Ingredient = {
 };
 export type ModelRun = { provider: Provider; model: string; promptVersion: string };
 export type Analysis = {
+  mealChecks?: string[];
   modelRun?: ModelRun;
   memoryWarnings?: string[];
   excludedIngredientIdentities?: string[];
@@ -344,6 +348,7 @@ export type Food = {
   source: string;
 };
 export type Settings = {
+  brandSearch?: boolean;
   provider: Provider;
   chatgptModel: string;
   geminiModel: string;

@@ -6,7 +6,8 @@ import { matchDish, dishNameSimilarity } from '../../src/shared/dishes';
 import { journalDay } from '../../src/shared/dates';
 import { mealSlot } from '../../src/shared/meals';
 import { refineQuickMealRecord } from '../../src/shared/quick-meals';
-import { isDishTemplateIngredient } from '../../src/shared/food';
+import {priceWeight} from '../../src/shared/meal-price';
+import { isDishTemplateIngredient,presetSource } from '../../src/shared/food';
 export type PromptData = {
   record: (id: string) => HealthRecord;
   records: () => HealthRecord[];
@@ -29,7 +30,7 @@ export function recordPrompt(data: PromptData, id: string) {
   const personalFoods = training?undefined:data
     .foodPresets(new Date(r.occurredAt))
     .sort((a, b) => Number(r.text.includes(b.name)) - Number(r.text.includes(a.name)))
-    .slice(0, 12);
+    .slice(0, 12).map(p=>({...p,nutritionSource:presetSource(p)}));
   const dishes = r.kind === 'meal' ? data.commonDishes(new Date(r.occurredAt)).filter((d) => d.active) : [];
   const commonDish = matchDish(r, dishes);
   const matchedDish = dishes.find((d) => d.id === commonDish?.id);
@@ -156,6 +157,7 @@ export function recordPrompt(data: PromptData, id: string) {
       attachments: r.attachments.map((a) => ({ sha256: a.sha256, name: a.name })),
       body: r.body,
       previousIngredients: previousAnalysis?.ingredients,
+      priceWeight:r.kind==='meal'?priceWeight(r.text):undefined,
       quickMealGuidance: previousAnalysis?.ingredients?.some(isDishTemplateIngredient)
         ? '用常吃模板作起点，结合本餐备注与所选照片增减食材、修正分量和用油。若有总价和单价，先确定计价范围，再估算对应重量。保留人工修正和个人标签，未变的食材沿用原依据。'
         : undefined,

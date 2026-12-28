@@ -1,3 +1,4 @@
+import type { BrandLookup } from '../../src/shared/brand-nutrition';
 import {
   parseAnalysisOutput,
   finishRecordAnalysis,
@@ -95,6 +96,7 @@ import {
 } from '../../src/shared/exercises';
 import {
   foodPer100g,
+  isEstimatedNutrition,
   foodText,
   foodCandidatePreset,
   isWaterBasedDrink,
@@ -1241,9 +1243,10 @@ export class HealthStore {
     manualMeal = false,
     modelRun?: ModelRun,
     recipes?: Recipe[],
+    brands?: BrandLookup,
   ): HealthRecord {
     return this.transaction(() =>
-      this.applyAnalysisAtomic(id, value, engine, expectedRevision, manualMeal, modelRun, recipes),
+      this.applyAnalysisAtomic(id, value, engine, expectedRevision, manualMeal, modelRun, recipes, brands),
     );
   }
   private applyAnalysisAtomic(
@@ -1254,6 +1257,7 @@ export class HealthStore {
     manualMeal = false,
     modelRun?: ModelRun,
     recipes?: Recipe[],
+    brands?: BrandLookup,
   ): HealthRecord {
     const saved = this.record(id),
       old = refineQuickMealRecord(saved);
@@ -1393,7 +1397,8 @@ export class HealthStore {
         confirmed: false,
       }),
     );
-    const { analysis, status } = finishRecordAnalysis(this, old, a, engine, manualMeal, modelRun);
+    const evidence = engine === 'local' ? old : { ...old, attachments: old.attachments.slice(0, 4) };
+    const { analysis, status } = finishRecordAnalysis(this, evidence, a, engine, manualMeal, modelRun, brands);
     const r = this.commitRevision(
       saved,
       {
@@ -2003,7 +2008,7 @@ export class HealthStore {
         let basis = n?.labelBasis,
           values = n?.perBasis,
           per100g = n?.per100g,
-          source: FoodCandidate['source'] = n?.source ?? 'estimate';
+          source: FoodCandidate['source'] = isEstimatedNutrition(n) ? 'estimate' : n?.source ?? 'estimate';
         if (!basis || !values) {
           if (!per100g && ing.foodId !== null) {
             const f = this.catalog.get(ing.foodId);

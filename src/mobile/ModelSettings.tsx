@@ -37,6 +37,12 @@ export function ModelSettings({ models }: { models: MobileModels }) {
   return (
     <details className="phone-model">
       <summary>手机分析</summary>
+      {p!=='deepseek' && <><label className="journal-line"><input type="checkbox" disabled={busy}
+        checked={settings.brandSearch!==false} onChange={event=>{
+          models.configure({brandSearch:event.target.checked});
+          set(models.settings());
+        }}/>分析餐食时查询品牌营养资料</label>
+        <small>匹配中国大陆品牌时，用当前服务单独查询单品名称和规格，可能消耗额外额度。备注“不联网”可跳过本餐品牌查询。</small></>}
       <fieldset disabled={busy}>
         <label>
           使用的服务

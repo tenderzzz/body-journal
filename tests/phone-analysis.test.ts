@@ -778,3 +778,26 @@ test('phone learns training notation from local records before sync and rejects 
   assert.equal(fixed.record.detail?.pending,false);
   assert.equal(calls,1);
 });
+
+test('phone brand lookup uses a second text-only request, persists the reference and keeps local corrections',async()=>{
+  const {phone}=rig(randomUUID());
+  const name='麦当劳巨无霸', r=record(name+'，这段私人备注与查产品无关');
+  const url='https://www.mcdonalds.com.cn/synthetic/menu';
+  let calls=0;
+  const service=new PhoneAnalysis(phone,{async infer(_,text,images,_target,domains){
+    calls++;
+    if(!domains)return response({...output,ingredients:[{...rice,name,amount:{unit:'serving',low:1,high:1}}]});
+    assert.deepEqual(domains,['mcdonalds.com.cn']);
+    assert.deepEqual(images,[]); assert.doesNotMatch(text,/私人|record/);
+    return {...response({items:[{product:name,market:'CN',exact:true,url,unit:'serving',quantity:1,kcal:485,protein:25,fat:25,carbs:40}]}),
+      sources:[{url}]};
+  }});
+  const saved=await phone.save(r,null,[]);
+  const next=await service.analyze(saved,[]);
+  assert.equal(calls,2);
+  assert.equal(next.record.detail?.analysis?.macros?.kcal.low,485);
+  const updated=await service.correct(next,{food:0,fraction:0.5});
+  assert.equal(updated.record.detail?.analysis?.macros?.kcal.low,242.5);
+  assert.equal(updated.record.detail?.analysis?.ingredients?.[0].nutrition?.reference?.url,url);
+  assert.equal(calls,2);
+});

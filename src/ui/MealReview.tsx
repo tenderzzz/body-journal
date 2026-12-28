@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { FoodCatalog } from '../../electron/core/nutrition';
-import { FOOD_UNIT_NAMES, ingredientAmount } from '../shared/food';
+import { inspectMeal } from '../shared/meal-quality';
+import { countUsesMass, FOOD_UNIT_NAMES, ingredientAmount } from '../shared/food';
 import { adjustMeal, itemKey, previousPredictions, type Adjustment } from '../shared/meal-log';
 import type { Food, HealthRecord, Range } from '../shared/types';
 import './journal-tools.css';
@@ -26,7 +27,7 @@ export function MealReview({record:r,run,load,save}:{record:HealthRecord;run?:Ru
   const key=item?itemKey(items,index):'';
   const forecasts=previousPredictions(r).filter(p=>p.key===key);
   const last=forecasts.at(-1);
-  const unit=item && FOOD_UNIT_NAMES[ingredientAmount(item).unit];
+  const unit=item && (countUsesMass(item)?'件':FOOD_UNIT_NAMES[ingredientAmount(item).unit]);
   const change={index,amount:Number(value),reference};
   let preview:HealthRecord['analysis']=null, issue='';
   if(item && catalog && value) {
@@ -40,14 +41,23 @@ export function MealReview({record:r,run,load,save}:{record:HealthRecord;run?:Ru
       select(-1);mark(undefined);
     }catch(e){show((e as Error).message);}finally{wait(false);}
   }
-  return <details className="journal-tool meal-review">
+  const warnings=r.analysis?.mealChecks??inspectMeal(items,r.analysis?.macros);
+  const sources=items.flatMap(i=>i.nutrition?.reference?[i.nutrition.reference]:[]);
+  return <>
+  {(warnings.length>0||sources.length>0)&&<details className="journal-tool meal-checks">
+    <summary>分量与营养核查 · {warnings.length+sources.length} 条</summary>
+    {warnings.map((note,n)=><small key={n}>{note}</small>)}
+    {sources.map((ref,n)=><small key={ref.product+n}>品牌资料估算 · {ref.product} · 中国大陆 · {ref.checkedAt.slice(0,10)}
+      <br/><span style={{overflowWrap:'anywhere',userSelect:'text'}}>{ref.url}</span></small>)}
+  </details>}
+  <details className="journal-tool meal-review">
     <summary>精确用量 · 个人评测{checks.length?'（'+checks.length+'）':''}</summary>
     <small>填整份用量，食用比例保留。营养在本机重算。</small>
     <div className="item-choices">{items.map((i,n)=>{
       const q=ingredientAmount(i);
       return i.excludedFromTotal?null:<button type="button" key={n} aria-pressed={index===n} disabled={busy} onClick={()=>{
         select(n);edit(q.low===q.high?String(q.low):'');mark(undefined);show('');
-      }}>{i.name} · {fmt(q)} {FOOD_UNIT_NAMES[q.unit]}</button>;
+      }}>{i.name} · {fmt(q)} {countUsesMass(i)?'件':FOOD_UNIT_NAMES[q.unit]}</button>;
     })}</div>
     {item && <fieldset disabled={busy}>
       <label className="journal-line">{item.name}（{unit}）
@@ -69,5 +79,5 @@ export function MealReview({record:r,run,load,save}:{record:HealthRecord;run?:Ru
       <small>{p.name} · 估算 {fmt(p.range)} / 核对 {c.actual} {FOOD_UNIT_NAMES[p.unit]}</small>
       <button type="button" disabled={busy} onClick={()=>void apply({index:0,remove:c.key})}>移出评测</button></div>;})}
     {(error||issue) && <p role="alert">{error||issue}</p>}
-  </details>;
+  </details></>;
 }

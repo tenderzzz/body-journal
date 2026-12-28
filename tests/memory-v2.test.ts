@@ -71,7 +71,7 @@ test('repeated ingredients become candidates only, are excluded once saved, and 
  assert.equal(matchFoodPreset([presetFood],'ExampleWhey 巧克力味'),undefined);
  assert.ok(matchFoodPreset([{...presetFood,aliases:['ExampleWhey 巧克力味']}],'ExampleWhey 巧克力味'));
  assert.ok(matchFoodPreset([presetFood],'测试蛋白粉'));
- const add=(date:string,text:string,name:string,source:'label'|'estimate')=>{const r=meal(store,text,date);return analyzed(store,r.id,[{name,foodId:null,grams:{low:100,high:120},assumption:'一份',nutrition:{source,basis:'测试',per100g:{kcal:{low:280,high:300},protein:{low:15,high:16},carbs:{low:20,high:22},fat:{low:14,high:16}}}}],r.revision);};
+ const add=(date:string,text:string,name:string,source:'label'|'estimate')=>{const label=source==='label'?'包装每100g 280kcal 蛋白质15g 碳水20g 脂肪14g':'';const r=meal(store,text+label,date);return analyzed(store,r.id,[{name,foodId:null,grams:{low:100,high:120},assumption:'一份',nutrition:{source,...(label?{provenance:'current' as const,labelEvidence:label}:{}),basis:'测试',per100g:{kcal:{low:280,high:300},protein:{low:15,high:16},carbs:{low:20,high:22},fat:{low:14,high:16}}}}],r.revision);};
  add('2026-10-20T12:00:00+08:00','午餐：测试三明治','测试三明治','estimate');
  add('2026-10-21T12:00:00+08:00','午餐：测试三明治','测试三明治','estimate');
  add('2026-10-22T12:00:00+08:00','午餐：白米饭','白米饭（熟）','label');

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
 import type { FoodUnit, Ingredient, Macro } from '../shared/types';
-import { FOOD_UNIT_NAMES, ingredientAmount, nutritionDisplay } from '../shared/food';
+import { countUsesMass, isEstimatedNutrition, FOOD_UNIT_NAMES, ingredientAmount, nutritionDisplay } from '../shared/food';
 import { range, nutritionSource } from './common';
 import './meal.css';
 export function MealIngredientLine({ item: i }: { item: Ingredient }) {
@@ -15,7 +15,7 @@ export function MealIngredientLine({ item: i }: { item: Ingredient }) {
         <small>{nutritionSource(i)}</small>
       </span>
       <strong>
-        {range(amount)} {FOOD_UNIT_NAMES[amount.unit]}
+        {range(amount)} {countUsesMass(i)?'件 · 合计 '+range(i.grams)+' g':FOOD_UNIT_NAMES[amount.unit]}
         {fraction && ` · 食用 ${Math.round(fraction.low * 100)}–${Math.round(fraction.high * 100)}%`}
       </strong>
       <small>
@@ -38,7 +38,7 @@ function MealLabelEditor({ item, onChange }: { item: Ingredient; onChange: (i: I
   const [quantity, setQuantity] = useState(String(basis.quantity)),
     [unit, setUnit] = useState<FoodUnit>(basis.unit),
     [density, setDensity] = useState(item.nutrition?.densityGramsPerMl?.toString() ?? ''),
-    [source, setSource] = useState<'label' | 'estimate'>(item.nutrition?.source ?? 'label');
+    [source, setSource] = useState<'label' | 'estimate'>(isEstimatedNutrition(item.nutrition) ? 'estimate' : 'label');
   const [values, setValues] = useState({
       kcal: display ? String((display.values.kcal.low + display.values.kcal.high) / 2) : '',
       protein: display ? String((display.values.protein.low + display.values.protein.high) / 2) : '',

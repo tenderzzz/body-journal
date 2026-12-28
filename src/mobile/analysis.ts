@@ -3,6 +3,7 @@ import { strengthPlan, authoritative } from '../shared/strength-journal';
 import { withActivityOverrides, parseAnalysisOutput, finishRecordAnalysis, editActivityAnalysis } from '../../electron/core/record-analysis';
 import { FoodCatalog } from '../../electron/core/nutrition';
 import { recordPrompt } from '../../electron/ai/record-prompt';
+import {lookupBrands} from '../shared/brand-nutrition';
 import { parseModelJSON } from '../../electron/ai/transport';
 import { analysisInstructions } from '../../electron/ai/prompts/analysis';
 import { CURRENT_PROMPT } from '../../electron/ai/prompts/version';
@@ -147,7 +148,7 @@ export class PhoneAnalysis {
   private pending = new Map<string, Promise<Row>>();
   constructor(
     private phone: PhoneJournalModel,
-    private models: Pick<MobileModels, 'infer'> & Partial<Pick<MobileModels, 'target'>>,
+    private models: Pick<MobileModels, 'infer'> & Partial<Pick<MobileModels, 'target' | 'settings'>>,
   ) {}
   target() {
     if (!this.models.target) throw Error('无法确认分析服务。');
@@ -270,6 +271,10 @@ export class PhoneAnalysis {
       target,
     );
     const { a } = parseAnalysisOutput(input, parseModelJSON(reply.text), reply.provider);
+    const brands=this.models.settings?.().brandSearch!==false&&input.kind==='meal'&&a.ingredients?.length&&!a.copyFromRecordId
+      ?await lookupBrands(input,a.ingredients,data.records,data.foodPresets(new Date(input.occurredAt)),
+        reply.provider==='deepseek'?undefined:(instructions,text,domains)=>this.models.infer(instructions,text,[],target,domains))
+      :undefined;
     // Only first-party text is used for strength rules. Rebuild from synced raw records,
     // including offline answers, without trusting model-supplied preferences.
     a.memoryChanges = [];
@@ -277,7 +282,7 @@ export class PhoneAnalysis {
       provider: reply.provider,
       model: reply.model,
       promptVersion: CURRENT_PROMPT,
-    });
+    },brands);
     const current = {
       ...source,
       mealLog: withPredictions(source,analysis,images.length>0),

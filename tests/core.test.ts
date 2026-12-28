@@ -101,9 +101,9 @@ test('missing timestamp recovery is restricted to the exact legacy Shortcut enve
 });
 
 test('nutrition includes label and estimated foods once, scales portions and sums the day',t=>{
- const {store}=setup(t);const r=store.importEnvelope(envelope({kind:'meal'})).record;
+ const {store}=setup(t);const r=store.importEnvelope(envelope({kind:'meal',text:'测试包装每100g 400kcal，蛋白质80g、碳水10g、脂肪4g'})).record;
  const ingredients=[{name:'米饭',foodId:1,grams:{low:100,high:100},assumption:'测试份量'},
- {name:'包装食品',foodId:2,grams:{low:30,high:30},assumption:'标签优先，不能与食材库重复计入',nutrition:{source:'label',basis:'测试标签：每100g，能量单位kcal',per100g:{kcal:{low:400,high:400},protein:{low:80,high:80},carbs:{low:10,high:10},fat:{low:4,high:4}}}},
+ {name:'包装食品',foodId:2,grams:{low:30,high:30},assumption:'标签优先，不能与食材库重复计入',nutrition:{source:'label',provenance:'current',labelEvidence:r.text,basis:'测试标签：每100g，能量单位kcal',per100g:{kcal:{low:400,high:400},protein:{low:80,high:80},carbs:{low:10,high:10},fat:{low:4,high:4}}}},
  {name:'混合酱汁',foodId:null,grams:{low:20,high:40},assumption:'测试估算',nutrition:{source:'estimate',basis:'测试同类配方范围',per100g:{kcal:{low:200,high:300},protein:{low:2,high:4},carbs:{low:10,high:20},fat:{low:16,high:24}}}}];
  const a=store.applyAnalysis(r.id,{summary:'已包含估算',questions:['分量可以再确认'],assumptions:[],ingredients},'chatgpt',1);
  assert.deepEqual(a.analysis!.macros!.kcal,{low:290,high:370});assert.deepEqual(a.analysis!.macros!.protein,{low:27.1,high:28.3});assert.deepEqual(a.analysis!.macros!.carbs,{low:33,high:39});assert.deepEqual(a.analysis!.macros!.fat,{low:4.7,high:11.1});assert.deepEqual(a.analysis!.unmatched,[]);assert.deepEqual(a.analysis!.estimatedFoods,['混合酱汁']);assert.equal(a.status,'needs_info');

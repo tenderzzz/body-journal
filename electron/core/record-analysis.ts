@@ -7,10 +7,14 @@ import { localAnalysisSchema } from '../../src/shared/record-detail';
 import { normalizeModelOutput } from '../ai/model-output';
 import { reconcileStrength, type StrengthPlan } from '../../src/shared/strength-journal';
 import { parseTraining } from '../../src/shared/parser';
+import { applyBrand,type BrandLookup } from '../../src/shared/brand-nutrition';
+import { matchPriceWeight } from '../../src/shared/meal-price';
+import { inspectMeal, mealNotes } from '../../src/shared/meal-quality';
 import { FoodCatalog } from './nutrition';
 export type AnalysisContext = {
   catalog: FoodCatalog;
   record(id: string): HealthRecord;
+  records?(): HealthRecord[];
   foodPresets(at: Date): FoodPreset[];
   exerciseAliases(): ExerciseAlias[];
   exerciseRules(): ExerciseRules;
@@ -145,7 +149,9 @@ export function finishRecordAnalysis(
   engine: Analysis['engine'],
   manualMeal = false,
   modelRun?: ModelRun,
+  brands?: BrandLookup,
 ) {
+  const notes:string[]=[];
   if(engine!=='local'&&old.kind==='training'&&context.strengthPlan){
     const plan=context.strengthPlan(old);
     if(plan.local?.sets?.length||a.sets?.length||/递减/.test(old.text)){
@@ -244,6 +250,7 @@ export function finishRecordAnalysis(
           manual: manualMeal,
           text: old.text,
           attachHashes: old.attachments.map((a) => a.sha256),
+          trustedCopy: !!a.copiedFrom || !!mealClarification,
         },
       ).filter((i) => !exclusions.has(ingredientIdentity(i))),
     };
@@ -407,6 +414,14 @@ export function finishRecordAnalysis(
         }),
       };
     }
+    if(old.kind==='meal' && a.ingredients && !mealClarification && !a.copiedFrom){
+      const enriched=a.ingredients.map(i=>applyBrand(i,brands));
+      const price=matchPriceWeight(old.text,enriched,engine!=='local'&&!manualMeal);
+      notes.push(...price.notes,...(brands?.notes??[]));
+      if(brands && enriched.some(i=>brands.matches.has(i.name)&&!i.nutrition?.reference&&!i.userCorrected))
+        notes.push('品牌资料与本次计量单位或已核对的依据不匹配，未覆盖原数据。');
+      a={...a,ingredients:price.items};
+    }
     const sourceNotes = a
       .ingredients!.filter((i) => i.nutrition?.provenance === 'preset')
       .map(
@@ -438,6 +453,10 @@ export function finishRecordAnalysis(
   ) {
     const detail = calc.unmatched?.slice(0, 6).join('、') || '模型未返回可计算的食材';
     throw new Error(`食材暂时不能合计：${detail}。原记录已保留，请核对计量单位或营养估算依据。`);
+  }
+  if (old.kind==='meal' && a.ingredients) {
+    const warnings=inspectMeal(a.ingredients,calc.macros,old,context.records?()=>context.records!():undefined);
+    a={...a,mealChecks:mealNotes([...warnings,...notes])};
   }
   if (mealClarification) a = { ...a, questions: [mealClarification] };
   const analysis: Analysis = normalizeAnalysis(

@@ -38,6 +38,8 @@ export function normalizeModelOutput(value:unknown,purpose:'analysis'|'chat'):{v
  if(next.episodeCandidates!==undefined){next.episodeCandidates=Array.isArray(next.episodeCandidates)?next.episodeCandidates.filter(item=>object(item)&&typeof item.quote==='string'&&item.quote.length>0&&item.quote.length<=2000).slice(0,3):[];}
  delete next.memoryWarnings; // Warnings are local receipts, never claims supplied by the model.
  if(purpose==='analysis'){
+  delete next.mealChecks;
+  delete next.copiedFrom;
   next.training=optionalNulls(next.training,['durationMinutes','pain','recovery']);
   next.run=optionalNulls(next.run,runFields);
   if(object(next.run)&&typeof next.run.activity==='string'&&/^(?:swim(?:ming)?|游泳)$/i.test(next.run.activity.trim()))next.run.activity='swimming';
@@ -46,10 +48,13 @@ export function normalizeModelOutput(value:unknown,purpose:'analysis'|'chat'):{v
   if(Array.isArray(next.ingredients))next.ingredients=next.ingredients.map(item=>{
    const i=optionalNulls(item,['nutrition','productId','amount','consumedFraction','portionSource','portionEvidence','userCorrected','foodState','catalogQuery','compositionGroup','role','includesAddedFat','excludedFromTotal']);
    if(object(i)){
+    if(i.servingKind==null)delete i.servingKind;
+    if(i.priceScope==null)delete i.priceScope;
     // A custom estimate or personal label need not refer to a catalogue row.
     // Preserve supplied ids (including invalid ones for strict validation).
     if(i.foodId===undefined)i.foodId=null;
     i.nutrition=optionalNulls(i.nutrition,['per100g','labelBasis','perBasis','densityGramsPerMl','provenance','labelEvidence','labelAttachmentSha256','productId']);
+    if(object(i.nutrition))delete i.nutrition.reference;
     if(object(i.amount)&&object(i.nutrition)&&!i.nutrition.densityGramsPerMl){
      const name=typeof i.name==='string'?i.name:'',query=typeof i.catalogQuery==='string'?i.catalogQuery:'';
      const n=i.nutrition as ObjectValue,amt=i.amount as ObjectValue;

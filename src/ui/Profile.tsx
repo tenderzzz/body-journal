@@ -794,6 +794,11 @@ export function SettingsPage({
             <span>独立 API，按用量计费</span>
           </button>
         </div>
+        {s.provider !== 'deepseek' && <label className="field">
+          <span><input type="checkbox" checked={s.brandSearch!==false}
+            onChange={event=>setS({...s,brandSearch:event.target.checked})}/> 分析餐食时查询品牌营养资料</span>
+          <small>匹配中国大陆品牌时，用当前服务单独查询单品名称和规格，可能消耗额外额度。可在本餐备注“不联网”跳过品牌查询。</small>
+        </label>}
         {s.provider === 'chatgpt' ? (
           <div className="connection-section">
             <div className="connection-line">

@@ -1,3 +1,5 @@
+import { inspectMeal,mealNotes } from './meal-quality';
+import { priceWeight } from './meal-price';
 import { z } from 'zod';
 import { ingredientSchema, rangeSchema, timeSchema } from '../../electron/core/validation';
 import type { FoodCatalog } from '../../electron/core/nutrition';
@@ -105,6 +107,8 @@ export function adjustMeal(r: HealthRecord, input: Adjustment, catalog:FoodCatal
   const ingredients = a.ingredients.map((i,n)=>n===change.index ? exactAmount(i,change.amount!) : i);
   const result = catalog.calculate(ingredients);
   if (!result.macros || result.unmatched.length) throw Error('有食材的计量单位或营养数据待核对，请先补齐。');
-  return {...r, mealLog:mealLogSchema.parse(log),analysis:{...a,...result,ingredients,engine:'local',
+  const price=priceWeight(r.text);
+  const mealChecks=mealNotes([...inspectMeal(ingredients,result.macros),...(price?[price.note]:[])]);
+  return {...r, mealLog:mealLogSchema.parse(log),analysis:{...a,...result,ingredients,mealChecks,engine:'local',
     at:new Date().toISOString(),modelRun:undefined}};
 }

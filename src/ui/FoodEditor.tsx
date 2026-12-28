@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FoodPreset, FoodUnit, Memory } from '../shared/types';
-import { foodProductId, foodText, labelBasisOf, normalizeFoodName } from '../shared/food';
+import { presetSource,foodProductId, foodText, labelBasisOf, normalizeFoodName } from '../shared/food';
 import { kjToKcal } from '../shared/nutrition-label';
 import { Modal } from './common';
 type Run = <T = unknown>(action: string, payload?: unknown) => Promise<T>;
@@ -30,7 +30,7 @@ export function FoodEditor({
     [carbs, setCarbs] = useState(f ? String(f.perServing.carbs) : ''),
     [fat, setFat] = useState(f ? String(f.perServing.fat) : ''),
     [note, setNote] = useState(f?.note ?? ''),
-    [source, setSource] = useState<'label' | 'estimate'>(f?.nutritionSource ?? 'label'),
+    [source, setSource] = useState<'label' | 'estimate'>(f ? presetSource(f) : 'label'),
     [error, setError] = useState('');
   const fields = [serving, kcal, protein, carbs, fat],
     ready =

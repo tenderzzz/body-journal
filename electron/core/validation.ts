@@ -150,6 +150,10 @@ const macroServingSchema = z.object({
 });
 export const foodNutritionSchema = z
   .object({
+    reference: z.object({
+      url: z.string().regex(/^https:\/\//).max(800), checkedAt: timeSchema,
+      product: z.string().min(1).max(140), market: z.literal('CN'),
+    }).optional(),
     source: z.enum(['label', 'estimate']),
     basis: z.string().trim().min(1).max(1000),
     per100g: macroDensitySchema.optional(),
@@ -167,6 +171,8 @@ export const foodNutritionSchema = z
   .refine((v) => !!v.per100g || (!!v.perBasis && !!v.labelBasis), '营养需要每100g数据或带单位的标签数据')
   .refine((v) => !v.perBasis || !!v.labelBasis, '标签营养必须保留计量基础');
 export const ingredientSchema = z.object({
+  servingKind: z.enum(['count','standard']).optional(),
+  priceScope: z.enum(['included','separate']).optional(),
   name: z.string().min(1).max(150),
   foodId: z.number().int().positive().nullable(),
   grams: rangeSchema,
@@ -233,6 +239,7 @@ export const memoryChangeSchema = z.object({
 });
 export const MAX_MEAL_INGREDIENTS = 40;
 export const analysisSchema = z.object({
+  mealChecks: z.array(z.string().max(600)).max(12).optional(),
   memoryWarnings: z.array(z.string().max(500)).max(5).optional(),
   excludedIngredientIdentities: z.array(z.string().max(500)).max(100).optional(),
   summary: z.string().max(6000),
@@ -323,6 +330,7 @@ export const memoryInputSchema = z
   .refine((x) => !x.expiresAt || Date.parse(x.expiresAt) > Date.parse(x.startsAt), '结束时间必须晚于开始时间')
   .refine((x) => x.kind !== 'food' || !!x.food, '常用食物需要名称、每份克数和营养数据');
 export const settingsSchema = z.object({
+  brandSearch: z.boolean().optional(),
   provider: z.enum(['chatgpt', 'deepseek', 'gemini']),
   chatgptModel: z.string().max(100),
   geminiModel: z

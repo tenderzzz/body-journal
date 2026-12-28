@@ -100,8 +100,25 @@ export function foodPer100g(preset:FoodPreset):Macro {
  if(!grams)throw new Error('标签不是克计量，缺少密度或每份克数，不能换算成每100g。');
  return macro(preset.perServing,100/grams);
 }
+// Physical pieces and multiples of a label serving are different units.
+const estimatedBasis = /(?:估算|沿用.{0,10}估[计算]|未核对|非(?:官方|实测|包装|核对)|未(?:经)?确认.{0,5}包装|同类.{0,5}估算|推测值)/;
+export function presetSource(preset:FoodPreset) {
+ return preset.nutritionSource==='estimate'||estimatedBasis.test(preset.note??'') ? 'estimate' as const : 'label' as const;
+}
+export function isEstimatedNutrition(n:Ingredient['nutrition']) {
+ return !!n && (n.source==='estimate'||!!n.reference||estimatedBasis.test(n.basis));
+}
+export function countUsesMass(item:Ingredient) {
+ const n=item.nutrition;
+ if(item.amount?.unit!=='serving'||(n?.perBasis && n.labelBasis?.unit!=='g'))return false;
+ if(n?.provenance!=='preset')return true;
+ if(item.servingKind)return item.servingKind==='count';
+ // Compatibility with older records that did not separate pieces from label servings.
+ return isEstimatedNutrition(n)||item.portionSource==='measured'||item.portionSource==='estimated'||
+   /(?:碗|盒|块|粒|只|枚|根|个|盘|串|整份总重|可食熟重)/.test(item.assumption);
+}
 export function foodText(preset:FoodPreset) {
- return `${preset.brand?preset.brand+' ':''}${preset.name}${preset.flavor?' '+preset.flavor:''}${preset.specification?' '+preset.specification:''}：每份 ${foodServingLabel(preset)}（能量 ${preset.perServing.kcal} kcal，蛋白质 ${preset.perServing.protein} g，碳水 ${preset.perServing.carbs} g，脂肪 ${preset.perServing.fat} g）${preset.nutritionSource==='estimate'?'；含估算数值，未核对完整包装':''}${preset.note?'。'+preset.note:''}`;
+ return `${preset.brand?preset.brand+' ':''}${preset.name}${preset.flavor?' '+preset.flavor:''}${preset.specification?' '+preset.specification:''}：每份 ${foodServingLabel(preset)}（能量 ${preset.perServing.kcal} kcal，蛋白质 ${preset.perServing.protein} g，碳水 ${preset.perServing.carbs} g，脂肪 ${preset.perServing.fat} g）${presetSource(preset)==='estimate'?'；含估算数值，未核对完整包装':''}${preset.note?'。'+preset.note:''}`;
 }
 export function matchFoodPreset(presets:FoodPreset[],name:string,productId?:string):FoodPreset|undefined {
  if(productId){const found=presets.filter(p=>foodProductId(p)===productId);return found.length===1?matchFoodPreset(found,name):undefined;}
@@ -137,7 +154,7 @@ export function foodCandidatePreset(c:FoodCandidate):FoodPreset {
 export function applyFoodPreset(item:Ingredient,preset:FoodPreset):Ingredient {
  const b=labelBasisOf(preset);let per100g:Macro|undefined;
  if(b.unit==='g'||b.unit==='ml'&&preset.densityGramsPerMl)per100g=foodPer100g(preset);
- return {...item,productId:foodProductId(preset),foodId:null,nutrition:{source:preset.nutritionSource??'label',provenance:'preset',productId:foodProductId(preset),basis:`个人常用食物：${foodText(preset)}`,labelBasis:b,perBasis:macro(preset.perServing),...(per100g?{per100g}:{}),...(preset.densityGramsPerMl?{densityGramsPerMl:preset.densityGramsPerMl}:{})}};
+ return {...item,productId:foodProductId(preset),foodId:null,nutrition:{source:presetSource(preset),provenance:'preset',productId:foodProductId(preset),basis:`个人常用食物：${foodText(preset)}`,labelBasis:b,perBasis:macro(preset.perServing),...(per100g?{per100g}:{}),...(preset.densityGramsPerMl?{densityGramsPerMl:preset.densityGramsPerMl}:{})}};
 }
 // Recipes may contain several servings of the same food. Match each occurrence
 // once, preferring a specific product/source and then the closest reported amount.
@@ -185,7 +202,7 @@ function matchMealItems(inputs: Ingredient[], previous: Ingredient[], presetFor:
  return { matches, used };
 }
 
-export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPreset[],options:{previous?:Ingredient[];manual?:boolean;text?:string;attachHashes?:string[]}={}):Ingredient[] {
+export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPreset[],options:{previous?:Ingredient[];manual?:boolean;text?:string;attachHashes?:string[];trustedCopy?:boolean}={}):Ingredient[] {
  const orderName=standaloneDrinkName(options.text??'',ingredients);
  const orderPreset=orderName?matchDrinkOrderPreset(presets,orderName):undefined;
  const presetFor=(item:Ingredient)=>(!item.productId||orderPreset&&foodProductId(orderPreset)===item.productId?orderPreset:undefined)??matchFoodPreset(presets,item.name,item.productId);
@@ -210,17 +227,34 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
    if(!verified)item={...item,portionSource:'estimated',portionEvidence:undefined};
   }
   const label=item.nutrition;
-  const quotedText=!!label?.labelEvidence&&!!options.text?.includes(label.labelEvidence);
-  const imageTrace=!!label?.labelEvidence&&!!label.labelAttachmentSha256&&!!options.attachHashes?.includes(label.labelAttachmentSha256);
+  const quotedText=!!label?.labelEvidence&&/\d/.test(label.labelEvidence)&&/(?:千卡|千焦|kcal|kJ|卡路里|蛋白质|脂肪|碳水|能量|热量)/i.test(label.labelEvidence)&&!!options.text?.includes(label.labelEvidence);
+  const imageTrace=!!label?.labelEvidence&&/\d/.test(label.labelEvidence)&&!!label.labelAttachmentSha256&&!!options.attachHashes?.includes(label.labelAttachmentSha256);
   // Image evidence traces the OCR to an actual attachment, without claiming OCR verification.
-  const currentLabel=label?.source==='label'&&label.provenance==='current'&&(quotedText||imageTrace);
+  const currentLabel=!isEstimatedNutrition(label)&&label?.source==='label'&&label.provenance==='current'&&(quotedText||imageTrace);
+  if(label?.source==='label'&&isEstimatedNutrition(label))item={...item,nutrition:{...label,source:'estimate'}};
   if((item.userCorrected || options.manual && isDishTemplateIngredient(item)) && (!!item.nutrition||item.foodId!==null)||currentLabel)return item;
+  if(!previous && !options.manual && !options.trustedCopy && item.nutrition){
+   const n=item.nutrition;
+   // Provenance, product bindings and web references come only from this device.
+   if(n.source==='label' || n.provenance || n.reference){
+    item={...item,nutrition:{...n,source:'estimate',provenance:undefined,reference:undefined,
+      labelEvidence:undefined,labelAttachmentSha256:undefined}};
+   }
+  }
   const p=presetFor(item);
   if(p){
    let nextItem=item;
    const pb=labelBasisOf(p);
    if(!options.manual&&(pb.unit==='ml'||pb.unit==='serving')&&!nextItem.amount&&nextItem.grams.high>0&&options.text&&new RegExp(`${nextItem.grams.low}\\s*(?:ml|毫升)`,'i').test(options.text)){
     nextItem={...nextItem,amount:{...nextItem.grams,unit:'ml'}};
+   }
+   if(!options.manual&&nextItem.amount?.unit==='serving'&&pb.unit==='g'){
+    const explicitStandard=nextItem.servingKind==='standard'&&presetSource(p)==='label'&&
+      /(?:按标签|标准份|标签份|每份|每袋|每包|每勺|按包装)/.test(options.text??'');
+    const hasMass=nextItem.grams.low>0&&nextItem.grams.high>=nextItem.grams.low;
+    if(explicitStandard)nextItem={...nextItem,servingKind:'standard'};
+    else if(hasMass||nextItem.servingKind==='count'||presetSource(p)==='estimate')
+      nextItem={...nextItem,servingKind:'count'};
    }
    const applied=applyFoodPreset(nextItem,p);
    if(!options.manual&&!ingredientScale(applied)&&applied.nutrition){
@@ -247,7 +281,7 @@ export function prepareMealIngredients(ingredients:Ingredient[],presets:FoodPres
    }
    return applied;
   }
-  if(item.nutrition?.provenance==='manual')item={...item,nutrition:{...item.nutrition,provenance:undefined}};
+  if(!options.trustedCopy&&item.nutrition?.provenance==='manual')item={...item,nutrition:{...item.nutrition,provenance:undefined}};
   return item;
  });
  for (const [index,item] of prior.entries()) {
@@ -273,7 +307,7 @@ export function ingredientScale(item:Ingredient):Range|null {
  let quantity:Range={low:amount.low,high:amount.high};
  if(amount.unit!==basis.unit){
   const density=n?.densityGramsPerMl;
-  if(amount.unit==='serving'&&n?.provenance==='preset')quantity={low:quantity.low*basis.quantity,high:quantity.high*basis.quantity};
+  if(amount.unit==='serving'&&n?.provenance==='preset'&&!countUsesMass(item)&&!(basis.unit==='ml'&&item.servingKind==='count'))quantity={low:quantity.low*basis.quantity,high:quantity.high*basis.quantity};
   // The separate gram range describes the entire counted portion, not one item.
   // It can support a mass-based estimate while the original count remains intact.
   else if(amount.unit==='serving'&&basis.unit==='g'&&amount.low>0&&amount.high>0&&Number.isFinite(item.grams.low)&&Number.isFinite(item.grams.high)&&item.grams.low>0&&item.grams.high>=item.grams.low)quantity={...item.grams};

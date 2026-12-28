@@ -1,4 +1,15 @@
-export type InferenceResult = { text: string; input: number; output: number };
+export type SearchSource = { url: string; title?: string };
+export type InferenceResult = { text: string; input: number; output: number; sources?: SearchSource[] };
+export function searchOptions(domains?: string[]) {
+  return domains?.length ? {
+    tools: [{ type: 'web_search', filters: { allowed_domains: domains } }],
+    include: ['web_search_call.action.sources'],
+  } : {};
+}
+function collectedSources(sources: SearchSource[]) {
+  const unique = new Map(sources.filter(s => typeof s.url === 'string' && s.url.startsWith('https://')).map(s => [s.url,s]));
+  return unique.size ? { sources: [...unique.values()].slice(0, 80) } : {};
+}
 export async function* sseEvents(body: ReadableStream<Uint8Array>) {
   const reader = body.getReader(),
     decoder = new TextDecoder();
@@ -64,6 +75,10 @@ export async function readOpenAI(
     throw providerError(code);
   }
   if (!response.body) throw new Error('模型未返回响应流');
+  const sources: SearchSource[] = [];
+  const citation = (a: any) => {
+    if (a?.type === 'url_citation') sources.push({url:a.url, title:a.title});
+  };
   let text = '',
     completed = false,
     input = 0,
@@ -82,7 +97,13 @@ export async function readOpenAI(
     }
     if (['response.failed', 'response.incomplete', 'error'].includes(e.type))
       throw providerError(e.response?.error?.code ?? e.error?.code ?? e.code ?? 'incomplete');
+    if (e.type === 'response.output_text.annotation.added') citation(e.annotation);
     if (e.type === 'response.completed') {
+      for (const part of e.response?.output ?? []) {
+        if (part.type === 'web_search_call')
+          for (const source of part.action?.sources ?? []) sources.push({url:source.url,title:source.title});
+        for (const c of part.content ?? []) for (const a of c.annotations ?? []) citation(a);
+      }
       completed = true;
       input = e.response?.usage?.input_tokens ?? 0;
       output = e.response?.usage?.output_tokens ?? 0;
@@ -90,7 +111,7 @@ export async function readOpenAI(
     }
   }
   if (!completed || !text.trim()) throw new Error('回答被中断，未作为完整结论保存。请重试。');
-  return { text, input, output };
+  return { text, input, output, ...collectedSources(sources) };
 }
 export async function readDeepSeek(
   response: Response,
@@ -142,7 +163,7 @@ export async function readDeepSeek(
   if (!usage) throw new Error('模型没有返回完整用量，本次预留费用暂时保留，请核对服务商账单。');
   return { text, input, output };
 }
-export function buildGeminiBody(instructions: string, text: string, images: string[]) {
+export function buildGeminiBody(instructions: string, text: string, images: string[], domains?: string[]) {
   const imageParts = images.map((img) => {
     const m = img.match(/^data:([^;,]+);base64,(.+)$/s);
     if (!m) throw new Error('图片格式暂不支持，请使用 PNG 或 JPEG。');
@@ -151,6 +172,7 @@ export function buildGeminiBody(instructions: string, text: string, images: stri
   return {
     ...(instructions.trim() ? { systemInstruction: { parts: [{ text: instructions }] } } : {}),
     contents: [{ role: 'user', parts: [{ text }, ...imageParts] }],
+    ...(domains?.length ? { tools:[{google_search:{}}] } : {}),
     generationConfig: { maxOutputTokens: 8192 },
   };
 }
@@ -258,6 +280,7 @@ export async function readGemini(
     throw providerError(`${response.status}:${statusCode}`);
   }
   if (!response.body) throw new Error('模型未返回响应流');
+  const sources: SearchSource[] = [];
   let text = '',
     finished = false,
     input = 0,
@@ -273,6 +296,9 @@ export async function readGemini(
     if (e.error) throw providerError(`${e.error.code ?? ''}:${e.error.status ?? 'error'}`);
     if (e.promptFeedback?.blockReason) throw new Error('请求内容被模型安全策略拦截，原始记录已保留。');
     const c = e.candidates?.[0];
+    for (const chunk of c?.groundingMetadata?.groundingChunks ?? []) {
+      if (chunk?.web?.uri) sources.push({url:chunk.web.uri,title:chunk.web.title});
+    }
     if (Array.isArray(c?.content?.parts)) {
       for (const part of c.content.parts) {
         if (!part?.thought && typeof part?.text === 'string' && part.text.length > 0) {
@@ -291,7 +317,7 @@ export async function readGemini(
     }
   }
   if (!finished || !text.trim()) throw new Error('回答被中断，请重试。');
-  return { text, input, output };
+  return { text, input, output, ...collectedSources(sources) };
 }
 export function parseModelJSON(text: string): unknown {
   const clean = text
